@@ -1,0 +1,12 @@
+node_modules/
+.vercel/
+.grok/
+.env
+.env.*
+!.env.example
+.node_modules.lock
+startup.sh
+AGENTS.md
+screenshots/
+attachments/
+*.log

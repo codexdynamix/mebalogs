@@ -1,0 +1,3686 @@
+const STORAGE_KEY = 'molar-clinic-demo-v1';
+const PROFILE_STORAGE_KEY = `${STORAGE_KEY}-profile`;
+const PREFERENCES_STORAGE_KEY = `${STORAGE_KEY}-preferences`;
+const IMAGING_DB_NAME = 'molar-clinic-imaging-demo';
+const IMAGING_STORE_NAME = 'files';
+const PRIMARY_PROVIDER = 'Dr. Mebalarisha H Paswet';
+const LEGACY_PRIMARY_PROVIDER = 'Dr. Olivia Chen';
+const DEFAULT_PROFILE = {
+  name: PRIMARY_PROVIDER,
+  email: 'mebalarisha.paswet@meba.example',
+  phone: '',
+  photo: ''
+};
+const DEFAULT_PREFERENCES = {
+  billingReminders: true,
+  appointmentReminders: true,
+  weeklySummary: false
+};
+
+let today = new Date();
+const dateKey = (date) => {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+const addDateDays = (value, days) => {
+  const date = new Date(`${value}T12:00:00`);
+  date.setDate(date.getDate() + days);
+  return dateKey(date);
+};
+const shiftDate = (days) => {
+  const date = new Date();
+  date.setDate(date.getDate() + days);
+  return dateKey(date);
+};
+const formatDate = (value, options = { weekday: 'long', month: 'long', day: 'numeric' }) =>
+  new Intl.DateTimeFormat(undefined, options).format(new Date(`${value}T12:00:00`));
+const initials = (name) => name.split(/\s+/).map((part) => part[0]).slice(0, 2).join('').toUpperCase();
+const profileInitials = (name) => name.replace(/^(?:dr\.?|doctor)\s+/i, '').trim().split(/\s+/).filter(Boolean).slice(0, 3).map((part) => part[0]).join('').toUpperCase();
+const safe = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+}[char]));
+const money = (value) => new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(value);
+const moneyPrecise = (value) => new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 2 }).format(value);
+const layoutMode = () => {
+  if (window.matchMedia('(max-width: 699px)').matches) return 'phone';
+  if (window.matchMedia('(max-width: 1099px)').matches) return 'tablet';
+  return 'desktop';
+};
+const isPhone = () => layoutMode() === 'phone';
+const isDrawerNav = () => layoutMode() !== 'desktop';
+const toCents = (value) => {
+  const amount = Number(value);
+  return Number.isFinite(amount) ? Math.round((amount + Number.EPSILON) * 100) : 0;
+};
+const fromCents = (value) => value / 100;
+const sumMoney = (items, amountFor) => fromCents(items.reduce((sum, item) => sum + toCents(amountFor(item)), 0));
+const invoiceBalanceCents = (invoice) => Math.max(0, toCents(invoice.total) - toCents(invoice.paidAmount || 0));
+const invoiceBalance = (invoice) => fromCents(invoiceBalanceCents(invoice));
+const invoiceDueDate = (invoice) => invoice.dueDate || addDateDays(invoice.date, 30);
+const invoiceStatus = (invoice) => {
+  if (invoiceBalanceCents(invoice) === 0) return 'Paid';
+  if (invoiceDueDate(invoice) < dateKey(today)) return 'Overdue';
+  return Number(invoice.paidAmount || 0) > 0 ? 'Partially paid' : 'Due';
+};
+const invoiceItems = (invoice = {}) => Array.isArray(invoice.lineItems) && invoice.lineItems.length
+  ? invoice.lineItems
+  : [{ description: invoice.service || 'Dental service', quantity: 1, unitPrice: Number(invoice.total) || 0 }];
+const paymentReversalCents = (payment) => (data.paymentReversals || [])
+  .filter((reversal) => reversal.paymentId === payment.id)
+  .reduce((sum, reversal) => sum + toCents(reversal.amount), 0);
+const paymentNet = (payment) => fromCents(Math.max(0, toCents(payment.amount) - paymentReversalCents(payment)));
+const invoicePaidFromLedgerCents = (invoiceId) => data.payments
+  .filter((payment) => payment.invoiceId === invoiceId)
+  .reduce((sum, payment) => sum + toCents(paymentNet(payment)), 0);
+const auditBilling = (action, recordType, recordId, details) => {
+  data.billingAudit.unshift({
+    id: `billing-audit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    date: dateKey(today), action, recordType, recordId, details
+  });
+};
+
+function seedData() {
+  const patients = [
+    { id: 'p1', name: 'Sofia Martinez', email: 'sofia.martinez@email.com', phone: '(415) 555-0182', dob: '1989-04-12', lastVisit: shiftDate(-25), status: 'Active', notes: 'Prefers morning appointments. Latex sensitivity noted.' },
+    { id: 'p2', name: 'Ethan Brooks', email: 'ethan.brooks@email.com', phone: '(415) 555-0116', dob: '1977-11-03', lastVisit: shiftDate(-42), status: 'Active', notes: 'Uses night guard.' },
+    { id: 'p3', name: 'Amara Okafor', email: 'amara.okafor@email.com', phone: '(415) 555-0164', dob: '1995-08-21', lastVisit: shiftDate(-10), status: 'Active', notes: 'New patient. Referred by Sofia Martinez.' },
+    { id: 'p4', name: 'Noah Kim', email: 'noah.kim@email.com', phone: '(415) 555-0148', dob: '2001-02-19', lastVisit: shiftDate(-74), status: 'Recall due', notes: 'Six-month hygiene recall due.' },
+    { id: 'p5', name: 'Isabella Chen', email: 'isabella.chen@email.com', phone: '(415) 555-0130', dob: '1983-06-07', lastVisit: shiftDate(-18), status: 'Active', notes: 'Prefers text reminders.' },
+    { id: 'p6', name: 'Oliver James', email: 'oliver.james@email.com', phone: '(415) 555-0191', dob: '1968-12-14', lastVisit: shiftDate(-91), status: 'Recall due', notes: 'Follow up on crown treatment plan.' }
+  ];
+  const appointments = [
+    { id: 'a1', patientId: 'p1', date: shiftDate(0), time: '09:00', procedure: 'Routine cleaning', provider: PRIMARY_PROVIDER, status: 'Checked in', duration: 45 },
+    { id: 'a2', patientId: 'p2', date: shiftDate(0), time: '10:00', procedure: 'Crown consultation', provider: PRIMARY_PROVIDER, status: 'Confirmed', duration: 60 },
+    { id: 'a3', patientId: 'p3', date: shiftDate(0), time: '11:30', procedure: 'New patient exam', provider: 'Dr. Marcus Reed', status: 'Confirmed', duration: 60 },
+    { id: 'a4', patientId: 'p4', date: shiftDate(0), time: '13:00', procedure: 'Hygiene & X-rays', provider: PRIMARY_PROVIDER, status: 'Pending', duration: 45 },
+    { id: 'a5', patientId: 'p5', date: shiftDate(0), time: '14:15', procedure: 'Composite filling', provider: 'Dr. Marcus Reed', status: 'Confirmed', duration: 45 },
+    { id: 'a6', patientId: 'p6', date: shiftDate(1), time: '09:30', procedure: 'Crown preparation', provider: PRIMARY_PROVIDER, status: 'Confirmed', duration: 90 },
+    { id: 'a7', patientId: 'p1', date: shiftDate(2), time: '10:30', procedure: 'Whitening follow-up', provider: 'Dr. Marcus Reed', status: 'Confirmed', duration: 30 }
+  ];
+  return { patients, appointments };
+}
+
+const seedPatientCharts = {
+  p1: { medicalHistory: 'No significant medical conditions reported.', allergies: 'Latex sensitivity', medications: 'None reported', emergencyContact: 'M. Martinez · (415) 555-0101', teeth: { 3: 'watch', 14: 'treated', 19: 'watch' } },
+  p2: { medicalHistory: 'Seasonal allergies reported.', allergies: 'Pollen (reported)', medications: 'None reported', emergencyContact: 'A. Brooks · (415) 555-0102', teeth: { 19: 'planned', 30: 'watch' } },
+  p3: { medicalHistory: 'New patient history reviewed at initial visit.', allergies: 'None reported', medications: 'None reported', emergencyContact: 'K. Okafor · (415) 555-0103', teeth: { 8: 'watch' } },
+  p4: { medicalHistory: 'No significant medical conditions reported.', allergies: 'None reported', medications: 'None reported', emergencyContact: 'J. Kim · (415) 555-0104', teeth: {} },
+  p5: { medicalHistory: 'Patient reports routine dental care.', allergies: 'None reported', medications: 'None reported', emergencyContact: 'L. Chen · (415) 555-0105', teeth: { 14: 'planned' } },
+  p6: { medicalHistory: 'Crown restoration plan under review.', allergies: 'None reported', medications: 'None reported', emergencyContact: 'E. James · (415) 555-0106', teeth: { 30: 'planned' } }
+};
+
+const seedClinicalNotes = [
+  { id: 'n1', patientId: 'p1', date: shiftDate(-25), author: PRIMARY_PROVIDER, type: 'Progress note', text: 'Routine cleaning completed. Patient prefers morning visits. Demo note.' },
+  { id: 'n2', patientId: 'p2', date: shiftDate(-42), author: 'Dr. Marcus Reed', type: 'Consultation', text: 'Discussed crown options and next steps. Demo note.' },
+  { id: 'n3', patientId: 'p3', date: shiftDate(-10), author: PRIMARY_PROVIDER, type: 'Exam note', text: 'Initial examination and intake completed. Demo note.' }
+];
+
+const seedImaging = [
+  { id: 'im1', patientId: 'p1', date: shiftDate(-25), modality: 'Bitewing series', teeth: '3–5, 12–14', note: 'Example imaging record. No image file attached.' },
+  { id: 'im2', patientId: 'p2', date: shiftDate(-42), modality: 'Periapical', teeth: '19', note: 'Example imaging record. No image file attached.' },
+  { id: 'im3', patientId: 'p3', date: shiftDate(-10), modality: 'Panoramic', teeth: 'Full mouth', note: 'Example imaging record. No image file attached.' }
+];
+
+const seedPrescriptions = [
+  { id: 'rx1', patientId: 'p1', date: shiftDate(-25), medication: 'Sample medication (demo)', strength: 'Not specified', directions: 'Example record only — not a prescription', quantity: '—', refills: '—', status: 'Draft' },
+  { id: 'rx2', patientId: 'p2', date: shiftDate(-42), medication: 'Sample medication (demo)', strength: 'Not specified', directions: 'Example record only — not a prescription', quantity: '—', refills: '—', status: 'Draft' }
+];
+
+const seedClaims = [
+  { id: 'CLM-3108', patientId: 'p1', carrier: 'Northstar Dental (demo)', service: 'Routine cleaning & exam', total: 185, date: shiftDate(-2), status: 'Paid' },
+  { id: 'CLM-3107', patientId: 'p2', carrier: 'BrightSmile (demo)', service: 'Crown consultation', total: 95, date: shiftDate(-1), status: 'In review' },
+  { id: 'CLM-3106', patientId: 'p4', carrier: 'Northstar Dental (demo)', service: 'Hygiene visit', total: 155, date: shiftDate(-4), status: 'Needs information' }
+];
+
+const seedStaff = [
+  { id: 's1', name: PRIMARY_PROVIDER, email: 'mebalarisha.paswet@meba.example', role: 'Practice owner', status: 'Active' },
+  { id: 's2', name: 'Dr. Marcus Reed', email: 'marcus.reed@meba.example', role: 'Dentist', status: 'Active' },
+  { id: 's3', name: 'Jamie Park', email: 'jamie.park@meba.example', role: 'Dental hygienist', status: 'Active' },
+  { id: 's4', name: 'Taylor Morgan', email: 'taylor.morgan@meba.example', role: 'Front desk', status: 'Active' }
+];
+
+function loadData() {
+  const seed = seedData();
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed.patients) && Array.isArray(parsed.appointments)) {
+        delete parsed.claims;
+        const patientCharts = { ...seedPatientCharts, ...(parsed.patientCharts || {}) };
+        Object.values(patientCharts).forEach((chart) => {
+          if (chart && typeof chart === 'object') delete chart.coverage;
+        });
+        return {
+          ...seed,
+          ...parsed,
+          appointments: parsed.appointments.map((appointment) => ({
+            ...appointment,
+            provider: appointment.provider === LEGACY_PRIMARY_PROVIDER ? PRIMARY_PROVIDER : appointment.provider
+          })),
+          invoices: (Array.isArray(parsed.invoices) ? parsed.invoices : seedInvoices).map((invoice) => {
+            const paidAmount = Number.isFinite(Number(invoice.paidAmount))
+              ? Number(invoice.paidAmount)
+              : invoice.status === 'Paid' ? Number(invoice.total) : 0;
+            return {
+              ...invoice, dueDate: invoice.dueDate || addDateDays(invoice.date, 30),
+              paidAmount: Math.min(Number(invoice.total), Math.max(0, paidAmount))
+            };
+          }),
+          inventory: normalizeInventory(Array.isArray(parsed.inventory) ? parsed.inventory : seedInventory),
+          suppliers: Array.isArray(parsed.suppliers) ? parsed.suppliers : seedSuppliers,
+          purchases: Array.isArray(parsed.purchases) ? parsed.purchases : [],
+          inventoryHistory: Array.isArray(parsed.inventoryHistory)
+            ? parsed.inventoryHistory
+            : createOpeningInventoryHistory(normalizeInventory(Array.isArray(parsed.inventory) ? parsed.inventory : seedInventory)),
+          patientCharts,
+          clinicalNotes: (Array.isArray(parsed.clinicalNotes) ? parsed.clinicalNotes : seedClinicalNotes).map((note) => ({
+            ...note,
+            author: note.author === LEGACY_PRIMARY_PROVIDER ? PRIMARY_PROVIDER : note.author
+          })),
+          imaging: Array.isArray(parsed.imaging) ? parsed.imaging : seedImaging,
+          prescriptions: Array.isArray(parsed.prescriptions) ? parsed.prescriptions : seedPrescriptions,
+          staff: (Array.isArray(parsed.staff) ? parsed.staff : seedStaff).map((member) => ({
+            ...member,
+            name: member.name === LEGACY_PRIMARY_PROVIDER ? PRIMARY_PROVIDER : member.name,
+            email: typeof member.email === 'string'
+              ? member.email
+                .replace(/@willow\.example$/i, '@meba.example')
+                .replace(/^olivia\.chen@meba\.example$/i, 'mebalarisha.paswet@meba.example')
+              : member.email
+          })),
+          payments: Array.isArray(parsed.payments) ? parsed.payments : seedPayments,
+          paymentReversals: Array.isArray(parsed.paymentReversals) ? parsed.paymentReversals : [],
+          billingAudit: Array.isArray(parsed.billingAudit) ? parsed.billingAudit : [],
+          communications: Array.isArray(parsed.communications) ? parsed.communications : [],
+          treatmentPlans: Array.isArray(parsed.treatmentPlans) ? parsed.treatmentPlans.map((plan) => {
+            const cleanedPlan = { ...plan };
+            delete cleanedPlan.progress;
+            return cleanedPlan;
+          }) : seedTreatmentPlans
+        };
+      }
+    }
+  } catch (error) {
+    console.error('Unable to load clinic demo data from this browser.', error);
+  }
+  return {
+    ...seed, invoices: seedInvoices.map((invoice) => ({ ...invoice, paidAmount: invoice.status === 'Paid' ? invoice.total : 0 })),
+    inventory: normalizeInventory(seedInventory), suppliers: seedSuppliers,
+    purchases: seedPurchases.map((purchase) => ({ ...purchase, payments: purchase.payments || [] })),
+    inventoryHistory: createOpeningInventoryHistory(normalizeInventory(seedInventory)),
+    patientCharts: seedPatientCharts, clinicalNotes: seedClinicalNotes,
+    imaging: seedImaging, prescriptions: seedPrescriptions, staff: seedStaff,
+    payments: seedPayments, paymentReversals: [], billingAudit: [], communications: [],
+    treatmentPlans: seedTreatmentPlans
+  };
+}
+
+function loadProfile() {
+  try {
+    const saved = localStorage.getItem(PROFILE_STORAGE_KEY);
+    if (!saved) return { ...DEFAULT_PROFILE };
+    const parsed = JSON.parse(saved);
+    return {
+      name: typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : DEFAULT_PROFILE.name,
+      email: typeof parsed.email === 'string' ? parsed.email : DEFAULT_PROFILE.email,
+      phone: typeof parsed.phone === 'string' ? parsed.phone : DEFAULT_PROFILE.phone,
+      photo: typeof parsed.photo === 'string' && parsed.photo.startsWith('data:image/jpeg;base64,') ? parsed.photo : ''
+    };
+  } catch (error) {
+    console.error('Unable to load the profile from this browser.', error);
+    return { ...DEFAULT_PROFILE };
+  }
+}
+
+function saveProfile(nextProfile) {
+  try {
+    localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(nextProfile));
+    return true;
+  } catch (error) {
+    console.error('Unable to save the profile in this browser.', error);
+    showToast('Profile could not be saved in this browser. Check available storage and try again.');
+    return false;
+  }
+}
+
+function loadPreferences() {
+  try {
+    const saved = localStorage.getItem(PREFERENCES_STORAGE_KEY);
+    if (!saved) return { ...DEFAULT_PREFERENCES };
+    const parsed = JSON.parse(saved);
+    return {
+      billingReminders: typeof parsed.billingReminders === 'boolean' ? parsed.billingReminders : DEFAULT_PREFERENCES.billingReminders,
+      appointmentReminders: typeof parsed.appointmentReminders === 'boolean' ? parsed.appointmentReminders : DEFAULT_PREFERENCES.appointmentReminders,
+      weeklySummary: typeof parsed.weeklySummary === 'boolean' ? parsed.weeklySummary : DEFAULT_PREFERENCES.weeklySummary
+    };
+  } catch (error) {
+    console.error('Unable to load settings from this browser.', error);
+    return { ...DEFAULT_PREFERENCES };
+  }
+}
+
+function savePreferences(nextPreferences) {
+  try {
+    localStorage.setItem(PREFERENCES_STORAGE_KEY, JSON.stringify(nextPreferences));
+    return true;
+  } catch (error) {
+    console.error('Unable to save settings in this browser.', error);
+    showToast('Settings could not be saved in this browser. Check available storage and try again.');
+    return false;
+  }
+}
+
+let data;
+let profile = { ...DEFAULT_PROFILE };
+let preferences = { ...DEFAULT_PREFERENCES };
+let profilePhotoDraft = null;
+let activePage = 'overview';
+let appointmentDate = dateKey(today);
+let searchQuery = '';
+let prescriptionSearch = '';
+let prescriptionView = 'all';
+let appointmentStatus = 'All statuses';
+let patientFilter = 'All patients';
+let activePatientId = '';
+let patientChartTab = 'summary';
+let appointmentView = 'list';
+let dayProvider = '';
+let filtersOpen = false;
+let renderedPage = '';
+let calendarDate = dateKey(today);
+let billingView = 'accounts';
+let billingSearch = '';
+let billingStatusFilter = 'All statuses';
+let billingDateFrom = '';
+let billingDateTo = '';
+let billingSort = 'newest';
+let reminderFilter = 'due';
+let invoiceLineDraft = [];
+let billingPatientTab = 'invoices';
+let activeBillingPatientId = '';
+let activeBillingInvoiceId = '';
+let invoiceReturnPage = 'billing';
+let paymentReturnPage = 'billing';
+let teamView = 'directory';
+let treatmentView = 'proposed';
+let reportPeriod = 'month';
+let reportEndDate = dateKey(today);
+let reportView = 'revenue';
+let activeTooth = '';
+let activeInventoryIndex = -1;
+let inventoryEditReturnToModal = false;
+let editingPatientId = '';
+let editingAppointmentId = '';
+let modalRecordId = '';
+let toastTimer;
+
+function saveData() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    return true;
+  } catch (error) {
+    console.error('Unable to save clinic demo data in this browser.', error);
+    showFormError('This browser could not save the record. Check browser storage and try again.');
+    return false;
+  }
+}
+
+function openImagingDatabase() {
+  return new Promise((resolve, reject) => {
+    if (!window.indexedDB) {
+      reject(new Error('IndexedDB is unavailable in this browser.'));
+      return;
+    }
+    const request = window.indexedDB.open(IMAGING_DB_NAME, 1);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains(IMAGING_STORE_NAME)) {
+        request.result.createObjectStore(IMAGING_STORE_NAME, { keyPath: 'id' });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error('Could not open imaging storage.'));
+  });
+}
+
+async function storeImagingFiles(files) {
+  const database = await openImagingDatabase();
+  try {
+    await new Promise((resolve, reject) => {
+      const transaction = database.transaction(IMAGING_STORE_NAME, 'readwrite');
+      const store = transaction.objectStore(IMAGING_STORE_NAME);
+      files.forEach((file) => store.put(file));
+      transaction.oncomplete = resolve;
+      transaction.onerror = () => reject(transaction.error || new Error('Could not save imaging files.'));
+      transaction.onabort = () => reject(transaction.error || new Error('Imaging file storage was cancelled.'));
+    });
+  } finally {
+    database.close();
+  }
+}
+
+async function deleteImagingFiles(ids) {
+  if (!ids.length) return;
+  const database = await openImagingDatabase();
+  try {
+    await new Promise((resolve, reject) => {
+      const transaction = database.transaction(IMAGING_STORE_NAME, 'readwrite');
+      const store = transaction.objectStore(IMAGING_STORE_NAME);
+      ids.forEach((id) => store.delete(id));
+      transaction.oncomplete = resolve;
+      transaction.onerror = () => reject(transaction.error || new Error('Could not remove imaging files.'));
+      transaction.onabort = () => reject(transaction.error || new Error('Imaging file cleanup was cancelled.'));
+    });
+  } finally {
+    database.close();
+  }
+}
+
+async function getImagingFile(id) {
+  const database = await openImagingDatabase();
+  try {
+    return await new Promise((resolve, reject) => {
+      const transaction = database.transaction(IMAGING_STORE_NAME, 'readonly');
+      const request = transaction.objectStore(IMAGING_STORE_NAME).get(id);
+      request.onsuccess = () => resolve(request.result || null);
+      request.onerror = () => reject(request.error || new Error('Could not read the imaging file.'));
+    });
+  } finally {
+    database.close();
+  }
+}
+
+function isSupportedImagingFile(file) {
+  return file.type.startsWith('image/') ||
+    file.type === 'application/pdf' ||
+    file.type === 'application/dicom' ||
+    /\.(dcm|dicom)$/i.test(file.name);
+}
+
+function formatFileSize(size) {
+  if (size < 1024 * 1024) return `${Math.round(size / 1024)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+async function downloadImagingFile(id) {
+  try {
+    const record = await getImagingFile(id);
+    if (!record) {
+      showToast('This imaging file is not available in this browser.');
+      return;
+    }
+    const url = URL.createObjectURL(record.blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = record.name;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) {
+    console.error('Unable to retrieve the imaging file from this browser.', error);
+    showToast('The imaging file could not be retrieved. Check browser storage and try again.');
+  }
+}
+
+function patientById(id) {
+  return data.patients.find((patient) => patient.id === id);
+}
+
+function statusClass(status) {
+  return status.toLowerCase().replace(/\s+/g, '-');
+}
+
+function statusBadge(status) {
+  return `<span class="status ${statusClass(status)}">${safe(status)}</span>`;
+}
+
+function appointmentTimeMinutes(value) {
+  const [hours, minutes] = value.split(':').map(Number);
+  return hours * 60 + minutes;
+}
+
+function appointmentHasConflict(candidate, ignoredId = '') {
+  const start = appointmentTimeMinutes(candidate.time);
+  const duration = Number(candidate.duration);
+  return data.appointments.some((appointment) => {
+    if (
+      appointment.id === ignoredId ||
+      appointment.date !== candidate.date ||
+      appointment.provider !== candidate.provider ||
+      ['Cancelled', 'Completed', 'No-show', 'Postponed'].includes(appointment.status)
+    ) return false;
+    const otherStart = appointmentTimeMinutes(appointment.time);
+    const buffer = candidate.visitType === 'Home visit' || appointment.visitType === 'Home visit' ? 30 : 0;
+    return start < otherStart + appointment.duration + buffer &&
+      otherStart < start + duration + buffer;
+  });
+}
+
+function appointmentLocation(appointment) {
+  return appointment.visitType === 'Home visit'
+    ? `Home visit · ${appointment.address || 'Address not recorded'}`
+    : 'In clinic';
+}
+
+function pageHeading(eyebrow, title, subtitle, actions = '') {
+  return `<div class="page-heading"><div><p class="eyebrow">${eyebrow}</p><h1>${title}</h1><p class="heading-subtitle">${subtitle}</p></div><div class="heading-actions">${actions}</div></div>`;
+}
+
+function appointmentCalendar(appointments) {
+  const allProviders = [PRIMARY_PROVIDER, 'Dr. Marcus Reed', 'Jamie Park, RDH'];
+  const phone = isPhone();
+  const selected = allProviders.includes(dayProvider) ? dayProvider : allProviders[0];
+  const providers = phone ? [selected] : allProviders;
+  const openingMinutes = 8 * 60;
+  const slotCount = 20;
+  const timeSlots = Array.from({ length: slotCount }, (_, index) => {
+    const minutes = openingMinutes + index * 30;
+    const hour = Math.floor(minutes / 60);
+    const label = `${hour % 12 || 12}:00 ${hour < 12 ? 'AM' : 'PM'}`;
+    return `<div class="calendar-time-slot" style="grid-row:${index + 1}">${index % 2 === 0 ? label : ''}</div>`;
+  }).join('');
+  const columns = providers.map((provider) => {
+    const cards = appointments.filter((item) => item.provider === provider).map((appointment) => {
+      const [hours, minutes] = appointment.time.split(':').map(Number);
+      const row = Math.max(1, Math.min(slotCount, Math.floor((hours * 60 + minutes - openingMinutes) / 30) + 1));
+      const span = Math.max(1, Math.min(Math.ceil(appointment.duration / 30), slotCount - row + 1));
+      const patient = patientById(appointment.patientId);
+      const label = `${appointment.time} ${patient?.name || 'Unknown patient'} — ${appointment.procedure}`;
+      return `<article class="calendar-appointment ${statusClass(appointment.status)} ${appointment.visitType === 'Home visit' ? 'home-visit' : ''}" style="grid-row:${row} / span ${span}" title="${safe(`${label} · ${appointmentLocation(appointment)}`)}">
+        <strong>${safe(appointment.time)} · ${safe(patient?.name || 'Unknown patient')}</strong>
+        <span>${safe(appointment.procedure)}</span>
+        <small>${appointment.duration} min · ${safe(appointment.status)} · ${appointment.visitType === 'Home visit' ? 'Home visit' : 'Clinic'}${appointment.history?.[0]?.type === 'Rescheduled' ? ' · Rescheduled' : ''}</small>
+        ${appointment.visitType === 'Home visit' ? `<small class="calendar-location">${safe(appointment.address || 'Address not recorded')}</small>` : ''}
+      </article>`;
+    }).join('');
+    return `<div class="calendar-provider-column">${cards}</div>`;
+  }).join('');
+  const switcher = phone ? `<div class="provider-switch" role="tablist" aria-label="Provider">${allProviders.map((provider) => `<button type="button" role="tab" class="${provider === selected ? 'active' : ''}" data-day-provider="${safe(provider)}" aria-selected="${provider === selected}">${safe(provider.split(',')[0])}</button>`).join('')}</div>${appointments.some((item) => item.provider === selected) ? '' : '<p class="provider-empty">No visits for this provider on this day.</p>'}` : '';
+  return `${switcher}<div class="schedule-calendar${phone ? ' single-provider' : ''}">
+    <div class="calendar-head"><div class="calendar-head-time">TIME</div>${providers.map((provider) => `<div class="calendar-provider-head">${safe(provider)}</div>`).join('')}</div>
+    <div class="calendar-body"><div class="calendar-time-column">${timeSlots}</div>${columns}</div>
+  </div>`;
+}
+
+function addDays(value, offset) {
+  const date = new Date(`${value}T12:00:00`);
+  date.setDate(date.getDate() + offset);
+  return dateKey(date);
+}
+
+function weekDates(value) {
+  const date = new Date(`${value}T12:00:00`);
+  date.setDate(date.getDate() - ((date.getDay() + 6) % 7));
+  return Array.from({ length: 7 }, (_, index) => addDays(dateKey(date), index));
+}
+
+function weekCalendar(matches) {
+  const days = weekDates(calendarDate);
+  return `<div class="week-calendar">${days.map((day) => {
+    const items = matches.filter((appointment) => appointment.date === day).sort((a, b) => a.time.localeCompare(b.time));
+    const dayLabel = formatDate(day, { weekday: 'short' });
+    return `<section class="week-day"><button class="week-day-header" data-calendar-open-day="${day}"><span>${safe(dayLabel)}</span><strong>${safe(formatDate(day, { month: 'short', day: 'numeric' }))}</strong><small>${items.length} visits</small></button><div class="week-day-list">${items.map((item) => {
+      const patient = patientById(item.patientId);
+      return `<button class="week-appointment ${statusClass(item.status)} ${item.visitType === 'Home visit' ? 'home-visit' : ''}" data-calendar-open-day="${day}"><strong>${safe(item.time)} · ${safe(patient?.name || 'Unknown patient')}</strong><span>${safe(item.procedure)}</span><small>${safe(item.provider)} · ${item.visitType === 'Home visit' ? 'Home visit' : 'Clinic'} · ${safe(item.status)}${item.history?.[0]?.type === 'Rescheduled' ? ' · Rescheduled' : ''}</small>${item.visitType === 'Home visit' ? `<small>${safe(item.address || 'Address not recorded')}</small>` : ''}</button>`;
+    }).join('') || '<p class="week-empty">No visits</p>'}</div></section>`;
+  }).join('')}</div>`;
+}
+
+function monthCalendar(matches) {
+  const first = new Date(`${calendarDate.slice(0, 7)}-01T12:00:00`);
+  first.setDate(1 - first.getDay());
+  const days = Array.from({ length: 42 }, (_, index) => addDays(dateKey(first), index));
+  const month = calendarDate.slice(0, 7);
+  const phone = isPhone();
+  return `<div class="month-calendar${phone ? ' agenda' : ''}">${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((day) => `<div class="month-weekday">${day}</div>`).join('')}${days.map((day) => {
+    const items = matches.filter((appointment) => appointment.date === day).sort((a, b) => a.time.localeCompare(b.time));
+    const visible = phone ? items.slice(0, 2) : items.slice(0, 3);
+    return `<button class="month-day ${day.slice(0, 7) === month ? '' : 'outside-month'} ${day === dateKey(today) ? 'is-today' : ''}" data-calendar-open-day="${day}"><span class="month-day-number">${Number(day.slice(-2))}</span><span class="month-day-name">${safe(formatDate(day, { weekday: 'short', month: 'short', day: 'numeric' }))}</span>${visible.map((item) => {
+      const person = patientById(item.patientId)?.name || '';
+      const label = phone ? `${item.time.slice(0, 5)} ${person.split(' ')[0] || ''}` : `${item.time} ${item.visitType === 'Home visit' ? '⌂ ' : ''}${item.status === 'Postponed' ? 'Postponed · ' : item.history?.[0]?.type === 'Rescheduled' ? '↻ ' : ''}${person}`;
+      return `<span class="month-appointment ${statusClass(item.status)} ${item.visitType === 'Home visit' ? 'home-visit' : ''}">${safe(label.trim())}</span>`;
+    }).join('')}${items.length > visible.length ? `<span class="month-more">+${items.length - visible.length}</span>` : ''}</button>`;
+  }).join('')}</div>`;
+}
+
+function overviewPage() {
+  const todayAppointments = data.appointments.filter((item) => item.date === appointmentDate).sort((a, b) => a.time.localeCompare(b.time));
+  const confirmed = todayAppointments.filter((item) => !['Cancelled', 'No-show', 'Postponed'].includes(item.status)).length;
+  const checkedIn = todayAppointments.filter((item) => item.status === 'Checked in').length;
+  const recallCount = data.patients.filter((patient) => patient.status === 'Recall due').length;
+  const openBalance = sumMoney(data.invoices, invoiceBalance);
+  const unpaidInvoices = data.invoices.filter((invoice) => invoiceBalance(invoice) > 0).length;
+  const recallPatients = data.patients.filter((patient) => patient.status === 'Recall due').slice(0, 4);
+  return `${pageHeading('DAILY APPOINTMENT BOOK', 'Today', safe(formatDate(appointmentDate, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })), '<button class="button" data-action="add-patient">＋ Add patient</button><button class="button button-primary" data-action="add-appointment">＋ Book appointment</button>')}
+    <div class="metrics-grid">
+      <article class="metric-card"><div class="metric-top">Scheduled visits<span class="metric-icon green">▦</span></div><div class="metric-value">${confirmed}</div><div class="metric-foot">${todayAppointments.filter((item) => item.status === 'Pending').length} awaiting confirmation</div></article>
+      <article class="metric-card"><div class="metric-top">Checked in<span class="metric-icon blue">♙</span></div><div class="metric-value">${checkedIn}</div><div class="metric-foot">Ready for the care team</div></article>
+      <article class="metric-card"><div class="metric-top">Open patient balance<span class="metric-icon yellow">＄</span></div><div class="metric-value">${money(openBalance)}</div><div class="metric-foot">${unpaidInvoices} invoices with a balance</div></article>
+      <article class="metric-card"><div class="metric-top">Recall due<span class="metric-icon pink">↻</span></div><div class="metric-value">${recallCount}</div><div class="metric-foot">Patients to contact</div></article>
+    </div>
+    <div class="dashboard-grid calendar-dashboard">
+      <section class="panel">
+        <div class="panel-header"><div><h2>${appointmentDate === dateKey(today) ? "Today's appointments" : 'Appointments'}</h2><p>${confirmed} visits · ${todayAppointments.reduce((sum, item) => sum + item.duration, 0)} minutes booked</p></div><div class="date-switch"><button data-date-shift="-1" aria-label="Previous day">‹</button><span>${safe(formatDate(appointmentDate, { month: 'short', day: 'numeric', year: 'numeric' }))}</span><button data-date-shift="1" aria-label="Next day">›</button></div></div>
+        <div class="calendar-legend"><span><i class="legend-dot confirmed"></i>Confirmed</span><span><i class="legend-dot checked-in"></i>Checked in</span><span><i class="legend-dot pending"></i>Pending</span></div>
+        ${todayAppointments.length ? appointmentCalendar(todayAppointments) : '<div class="empty-state"><strong>No appointments scheduled</strong>Choose another day or add an appointment.</div>'}
+        <div class="panel-footer"><button class="text-link" data-page="appointments">Open full schedule →</button></div>
+      </section>
+      <div class="right-column">
+        <section class="panel"><div class="panel-header"><div><h2>Day summary</h2><p>Front desk overview</p></div></div>
+          <div class="day-summary"><div><span>Appointments</span><strong>${confirmed}</strong></div><div><span>Checked in</span><strong>${checkedIn}</strong></div><div><span>Waiting confirmation</span><strong>${todayAppointments.filter((item) => item.status === 'Pending').length}</strong></div><div><span>Providers scheduled</span><strong>${new Set(todayAppointments.map((item) => item.provider)).size}</strong></div></div>
+        </section>
+        <section class="panel recall-panel"><div class="panel-header"><div><h2>Recall list</h2><p>${recallCount} patients due for follow-up</p></div><button class="text-link" data-page="patients">View all</button></div>
+          ${recallPatients.length ? recallPatients.map((patient) => {
+            const lastContact = data.communications.find((item) => item.patientId === patient.id);
+            return `<div class="recall-row"><span class="patient-avatar">${safe(initials(patient.name))}</span><div class="recall-person"><strong>${safe(patient.name)}</strong><small>${safe(patient.phone)}</small><small>${lastContact ? `${safe(lastContact.channel)} · ${safe(lastContact.outcome)} · ${safe(formatDate(lastContact.date, { month: 'short', day: 'numeric' }))}` : 'No contact logged'}</small></div><button class="text-link recall-contact" data-recall-contact="${safe(patient.id)}">Log contact</button></div>`;
+          }).join('') : '<div class="empty-state">No recalls due.</div>'}
+        </section>
+      </div>
+    </div>`;
+}
+
+function appointmentsPage() {
+  const matches = data.appointments.filter((appointment) => {
+    const patient = patientById(appointment.patientId);
+    const text = `${patient?.name || ''} ${appointment.procedure} ${appointment.provider} ${appointment.address || ''} ${appointment.visitType || ''}`.toLowerCase();
+    return (!searchQuery || text.includes(searchQuery.toLowerCase())) &&
+      (appointmentStatus === 'All statuses' || appointment.status === appointmentStatus) &&
+      (patientFilter === 'All patients' || appointment.patientId === patientFilter);
+  }).sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time));
+  const rows = matches.map((appointment) => {
+    const patient = patientById(appointment.patientId);
+    const actionLabel = appointment.status === 'Confirmed' ? 'Check in' : appointment.status === 'Pending' ? 'Confirm' : appointment.status === 'Checked in' ? 'Complete' : appointment.status;
+    const closed = ['Completed', 'Cancelled', 'No-show', 'Postponed'].includes(appointment.status);
+    const final = ['Completed', 'Cancelled', 'No-show'].includes(appointment.status);
+    const changeHistory = (appointment.history || []).map((change) => {
+      const from = `${formatDate(change.fromDate, { month: 'short', day: 'numeric' })} ${change.fromTime}`;
+      const to = change.toDate ? ` to ${formatDate(change.toDate, { month: 'short', day: 'numeric' })} ${change.toTime}` : '';
+      return `${change.type} from ${from}${to}: ${change.reason} · no message sent`;
+    });
+    const locationDetails = appointment.visitType === 'Home visit'
+      ? `<div class="table-sub">Home visit · ${safe(appointment.address || 'Address not recorded')}</div>${appointment.accessNotes ? `<div class="table-sub">${safe(appointment.accessNotes)}</div>` : ''}`
+      : '';
+    return `<tr><td><span class="table-primary">${safe(formatDate(appointment.date, { month: 'short', day: 'numeric', year: 'numeric' }))}</span><div class="table-sub">${safe(appointment.time)} · ${appointment.duration} min</div>${changeHistory.map((change) => `<div class="table-sub schedule-change">${safe(change)}</div>`).join('')}</td><td><button class="table-action patient-row-link" data-open-chart="${safe(appointment.patientId)}">${safe(patient?.name || 'Unknown patient')}</button><div class="table-sub">${safe(patient?.phone || '')}</div></td><td>${safe(appointment.procedure)}${locationDetails}</td><td>${safe(appointment.provider)}</td><td>${statusBadge(appointment.status)}</td><td><div class="table-actions"><button class="table-action" data-edit-appointment="${safe(appointment.id)}" ${appointment.status === 'Completed' ? 'disabled' : ''}>Edit</button>${appointment.status !== 'Completed' ? `<button class="table-action" data-reschedule-appointment="${safe(appointment.id)}">Reschedule</button>` : ''}${!closed ? `<button class="table-action" data-postpone-appointment="${safe(appointment.id)}">Postpone</button><button class="table-action" data-appointment-status="${safe(appointment.id)}">${safe(actionLabel)}</button><button class="table-action" data-appointment-outcome="No-show" data-appointment-id="${safe(appointment.id)}">No-show</button><button class="table-action destructive-link" data-appointment-outcome="Cancelled" data-appointment-id="${safe(appointment.id)}">Cancel</button>` : ''}</div></td></tr>`;
+  }).join('');
+  let dateLabel = 'All appointments';
+  let viewContent = `<div class="table-wrap"><table><thead><tr><th>DATE &amp; TIME</th><th>PATIENT</th><th>PROCEDURE</th><th>PROVIDER</th><th>STATUS</th><th>ACTIONS</th></tr></thead><tbody>${rows || '<tr><td colspan="6" class="table-empty">No appointments match your search.</td></tr>'}</tbody></table></div>`;
+  if (appointmentView === 'week') {
+    const days = weekDates(calendarDate);
+    dateLabel = `${formatDate(days[0], { month: 'short', day: 'numeric' })} – ${formatDate(days[6], { month: 'short', day: 'numeric', year: 'numeric' })}`;
+    viewContent = weekCalendar(matches);
+  } else if (appointmentView === 'month') {
+    dateLabel = formatDate(calendarDate, { month: 'long', year: 'numeric' });
+    viewContent = monthCalendar(matches);
+  }
+  const dateControls = appointmentView === 'list'
+    ? '<strong>All appointments</strong>'
+    : `<button class="button button-small" data-calendar-today>Today</button><button class="date-arrow" data-calendar-shift="-1" aria-label="Previous ${appointmentView}">‹</button><strong>${safe(dateLabel)}</strong><button class="date-arrow" data-calendar-shift="1" aria-label="Next ${appointmentView}">›</button>`;
+  const controls = `<div class="appointment-view-toolbar"><div class="view-switch" role="group" aria-label="Calendar view">${[['list', 'List'], ['week', 'Week'], ['month', 'Month']].map(([value, label]) => `<button class="${appointmentView === value ? 'active' : ''}" data-appointment-view="${value}">${label}</button>`).join('')}</div><div class="calendar-date-controls">${dateControls}</div></div>`;
+  return `${pageHeading('SCHEDULE', 'Schedule', 'View visits by date, update statuses, or make changes.', '<button class="button button-primary" data-action="add-appointment">＋ Book appointment</button>')}
+    <div class="summary-strip"><span><strong>${matches.length}</strong> appointments shown</span><span><strong>${data.appointments.filter((a) => a.date === dateKey(today) && a.status !== 'Cancelled' && a.status !== 'Postponed').length}</strong> today</span></div>
+    <div class="toolbar"><label class="search-box"><span aria-hidden="true">⌕</span><input id="page-search" type="search" aria-label="Search appointments" placeholder="Search patient, address, procedure or provider…" value="${safe(searchQuery)}"></label><select class="select-control" id="status-filter" aria-label="Filter by status"><option>All statuses</option>${['Confirmed', 'Checked in', 'Pending', 'Postponed', 'Completed', 'Cancelled', 'No-show'].map((status) => `<option ${appointmentStatus === status ? 'selected' : ''}>${status}</option>`).join('')}</select><select class="select-control" id="patient-filter" aria-label="Filter by patient"><option value="All patients">All patients</option>${data.patients.map((p) => `<option value="${safe(p.id)}" ${patientFilter === p.id ? 'selected' : ''}>${safe(p.name)}</option>`).join('')}</select></div>
+    ${controls}${viewContent}`;
+}
+
+function patientsPage() {
+  const matches = data.patients.filter((patient) => {
+    const queryMatch = `${patient.name} ${patient.email} ${patient.phone} ${patient.id}`.toLowerCase().includes(searchQuery.toLowerCase());
+    return queryMatch && (patientFilter === 'All patients' || patient.status === patientFilter);
+  });
+  const rows = matches.map((patient, index) => `<tr><td><div class="table-person"><span class="patient-avatar tone-${index % 4}">${safe(initials(patient.name))}</span><div><div class="table-primary">${safe(patient.name)}</div><div class="table-sub">Patient ID · ${safe(patient.id.toUpperCase())}</div></div></div></td><td>${safe(patient.phone)}<div class="table-sub">${safe(patient.email || 'No email recorded')}</div></td><td>${safe(formatDate(patient.dob, { month: 'short', day: 'numeric', year: 'numeric' }))}</td><td>${patient.lastVisit ? safe(formatDate(patient.lastVisit, { month: 'short', day: 'numeric', year: 'numeric' })) : 'No visit recorded'}</td><td>${statusBadge(patient.status)}</td><td><button class="table-action" data-open-chart="${safe(patient.id)}">Open chart</button></td></tr>`).join('');
+  return `${pageHeading('PATIENT DIRECTORY', 'Patients', 'A thoughtful record of everyone in your care.', '<button class="button button-primary" data-action="add-patient">＋ Add patient <span>↗</span></button>')}
+    <div class="summary-strip"><span><strong>${data.patients.length}</strong> total patients</span><span><strong>${data.patients.filter((p) => p.status === 'Recall due').length}</strong> recall reminders due</span></div>
+    <div class="toolbar"><label class="search-box"><span aria-hidden="true">⌕</span><input id="page-search" type="search" aria-label="Search patients" placeholder="Search name, phone, email or patient ID…" value="${safe(searchQuery)}"></label><select class="select-control" id="patient-filter" aria-label="Filter patients"><option>All patients</option><option ${patientFilter === 'Active' ? 'selected' : ''}>Active</option><option ${patientFilter === 'Recall due' ? 'selected' : ''}>Recall due</option></select></div>
+    <div class="table-wrap"><table><thead><tr><th>PATIENT</th><th>CONTACT</th><th>DATE OF BIRTH</th><th>LAST VISIT</th><th>RECORD STATUS</th><th>CHART</th></tr></thead><tbody>${rows || '<tr><td colspan="6" class="table-empty">No patients found. Try another search.</td></tr>'}</tbody></table></div>`;
+}
+
+function chartTabs() {
+  const tabs = [
+    ['summary', 'Summary'], ['teeth', 'Dental chart'], ['notes', 'Clinical notes'],
+    ['imaging', 'Imaging'], ['prescriptions', 'Prescriptions']
+  ];
+  return `<div class="chart-tabs" role="tablist">${tabs.map(([id, label]) => `<button role="tab" class="chart-tab ${patientChartTab === id ? 'active' : ''}" aria-selected="${patientChartTab === id}" data-chart-tab="${id}">${label}</button>`).join('')}</div>`;
+}
+
+function dentalChartContent(chart) {
+  const upper = Array.from({ length: 16 }, (_, index) => index + 1);
+  const lower = Array.from({ length: 16 }, (_, index) => 32 - index);
+  const tooth = (number) => {
+    const state = chart.teeth?.[number] || 'healthy';
+    return `<button type="button" class="tooth ${safe(state)} ${activeTooth === String(number) ? 'selected' : ''}" data-tooth="${number}" aria-label="Tooth ${number}: ${safe(state)}"><span>${number}</span></button>`;
+  };
+  const selectedStatus = activeTooth ? chart.teeth?.[activeTooth] || 'healthy' : 'healthy';
+  return `<section class="panel chart-panel"><div class="panel-header"><div><h2>Adult dentition · Universal numbering</h2><p>Select a tooth, choose a demo chart status, then save.</p></div></div>
+    <div class="tooth-chart">
+      <div class="tooth-row">${upper.map(tooth).join('')}</div><div class="tooth-midline"></div><div class="tooth-row">${lower.map(tooth).join('')}</div>
+      <div class="tooth-legend"><span><i class="tooth healthy"></i>Healthy / unrecorded</span><span><i class="tooth watch"></i>Watch</span><span><i class="tooth planned"></i>Planned</span><span><i class="tooth treated"></i>Treated</span><span><i class="tooth missing"></i>Missing</span></div>
+      <div class="tooth-editor"><span>${activeTooth ? `Tooth ${safe(activeTooth)}` : 'Select a tooth'}</span><select id="tooth-status" aria-label="Tooth status"><option value="healthy" ${selectedStatus === 'healthy' ? 'selected' : ''}>Healthy / unrecorded</option><option value="watch" ${selectedStatus === 'watch' ? 'selected' : ''}>Watch</option><option value="planned" ${selectedStatus === 'planned' ? 'selected' : ''}>Planned</option><option value="treated" ${selectedStatus === 'treated' ? 'selected' : ''}>Treated</option><option value="missing" ${selectedStatus === 'missing' ? 'selected' : ''}>Missing</option></select><button class="button button-primary button-small" data-action="save-tooth-status" ${activeTooth ? '' : 'disabled'}>Save status</button></div>
+    </div><p class="demo-warning">Demonstration chart only. It is not a diagnosis or clinical record.</p></section>`;
+}
+
+function patientChartPage() {
+  const patient = patientById(activePatientId);
+  if (!patient) return `${pageHeading('PATIENT RECORD', 'Patient not found', 'Choose a patient from the directory.', '<button class="button" data-page="patients">Back to patients</button>')}`;
+  const chart = data.patientCharts[patient.id] || { medicalHistory: '', allergies: '', medications: '', emergencyContact: '', teeth: {} };
+  const notes = data.clinicalNotes.filter((note) => note.patientId === patient.id).sort((a, b) => b.date.localeCompare(a.date));
+  const images = data.imaging.filter((image) => image.patientId === patient.id).sort((a, b) => b.date.localeCompare(a.date));
+  const prescriptions = data.prescriptions.filter((prescription) => prescription.patientId === patient.id).sort((a, b) => b.date.localeCompare(a.date));
+  let content = '';
+  if (patientChartTab === 'summary') {
+    content = `<div class="chart-summary-grid">
+      <section class="panel"><div class="panel-header"><div><h2>Medical history</h2><p>Patient-reported information</p></div><button class="text-link" data-action="edit-history">Edit</button></div><div class="chart-info-list"><div><span>Medical conditions</span><strong>${safe(chart.medicalHistory || 'Not recorded')}</strong></div><div><span>Allergies / sensitivities</span><strong>${safe(chart.allergies || 'Not recorded')}</strong></div><div><span>Medications</span><strong>${safe(chart.medications || 'Not recorded')}</strong></div><div><span>Emergency contact</span><strong>${safe(chart.emergencyContact || 'Not recorded')}</strong></div></div></section>
+      <section class="panel chart-recent"><div class="panel-header"><div><h2>Recent clinical notes</h2><p>${notes.length} entries</p></div><button class="text-link" data-chart-tab="notes">View all</button></div>${notes.slice(0, 2).map((note) => `<article class="chart-note"><div><strong>${safe(note.type)}</strong><span>${safe(formatDate(note.date, { month: 'short', day: 'numeric', year: 'numeric' }))} · ${safe(note.author)}</span></div><p>${safe(note.text)}</p></article>`).join('') || '<div class="empty-state">No notes recorded.</div>'}</section>
+      <section class="panel chart-quick-actions"><div class="panel-header"><div><h2>Quick actions</h2><p>Actions for this patient</p></div></div><div class="quick-actions-list"><button class="button" data-action="add-note">＋ Add clinical note</button><button class="button" data-action="record-imaging">＋ Record imaging details</button><button class="button" data-action="add-prescription">＋ Add prescription draft</button><button class="button" data-action="add-treatment-plan">＋ New treatment plan</button><button class="button" data-action="add-invoice">＋ Create invoice</button></div></section>
+    </div>`;
+  } else if (patientChartTab === 'teeth') {
+    content = dentalChartContent(chart);
+  } else if (patientChartTab === 'notes') {
+    content = `<section class="panel"><div class="panel-header"><div><h2>Clinical notes</h2><p>Progress notes and visit documentation · ${notes.length} entries</p></div><button class="button button-primary button-small" data-action="add-note">＋ Add note</button></div>${notes.map((note) => `<article class="chart-note"><div><strong>${safe(note.type)}</strong><span>${safe(formatDate(note.date, { month: 'short', day: 'numeric', year: 'numeric' }))} · ${safe(note.author)}</span></div><p>${safe(note.text)}</p></article>`).join('') || '<div class="empty-state">No clinical notes recorded.</div>'}</section>`;
+  } else if (patientChartTab === 'imaging') {
+    content = `<section class="panel"><div class="panel-header"><div><h2>Imaging records</h2><p>Attach image files, PDFs, or DICOM scans. Use fictional files only; storage is local to this browser.</p></div><button class="button button-primary button-small" data-action="record-imaging">＋ Add imaging</button></div>${images.map((image) => {
+      const files = Array.isArray(image.files) ? image.files : [];
+      const fileList = files.map((file) => `<button class="imaging-file" type="button" data-imaging-file="${safe(file.id)}" title="Download ${safe(file.name)}">↓ ${safe(file.name)} <span>${formatFileSize(Number(file.size) || 0)}</span></button>`).join('');
+      return `<article class="imaging-record"><span class="imaging-placeholder">▧</span><div><strong>${safe(image.modality)}</strong><p>${safe(image.teeth || 'Tooth not specified')} · ${safe(formatDate(image.date, { month: 'short', day: 'numeric', year: 'numeric' }))}</p><small>${safe(image.note)}</small>${fileList ? `<div class="imaging-files">${fileList}</div>` : ''}</div><span class="status ${files.length ? 'files-attached' : 'draft'}">${files.length ? `${files.length} file${files.length === 1 ? '' : 's'}` : 'Metadata only'}</span></article>`;
+    }).join('') || '<div class="empty-state">No imaging records.</div>'}<p class="demo-warning">This demo stores uploaded files in browser storage, which is not secure or backed up. Do not upload real patient images.</p></section>`;
+  } else if (patientChartTab === 'prescriptions') {
+    content = `<section class="panel"><div class="panel-header"><div><h2>Prescription records</h2><p>Patient-specific medication documentation · ${prescriptions.length} record${prescriptions.length === 1 ? '' : 's'}</p></div><button class="button button-primary button-small" data-action="add-prescription">＋ Add record</button></div><div class="prescription-record-list">${prescriptions.map((item) => prescriptionCardMarkup(item, false)).join('') || '<div class="empty-state"><strong>No prescription records</strong>Add a draft to document clinician-entered medication details.</div>'}</div><p class="prescription-demo-note">Demo records only. Nothing is signed, transmitted to a pharmacy, or dispensed.</p></section>`;
+  }
+  const age = Math.max(0, Math.floor((Date.now() - new Date(`${patient.dob}T12:00:00`).getTime()) / 31557600000));
+  return `${pageHeading('PATIENT CHART', safe(patient.name), `${age} years · ${safe(patient.phone)} · ${safe(patient.email)}`, '<button class="button" data-page="patients">← Patient directory</button><button class="button" data-action="edit-patient">Edit details</button><button class="button button-primary" data-action="add-appointment">＋ Book visit</button>')}
+    <p class="demo-warning chart-warning">Demo patient chart only. Use fictional information; no real patient data is protected here.</p>
+    ${chart.allergies && !/^(none|no known)/i.test(chart.allergies.trim()) ? `<p class="patient-alert"><strong>Reported allergy / sensitivity:</strong> ${safe(chart.allergies)} <span>Confirm in a real clinical workflow.</span></p>` : ''}
+    ${chartTabs()}${content}`;
+}
+
+function prescriptionCardMarkup(item, showPatient = true) {
+  const patient = patientById(item.patientId);
+  const chart = data.patientCharts[item.patientId] || {};
+  const recordStatus = ['Draft', 'Active', 'Completed', 'Discontinued'].includes(item.status) ? item.status : 'Draft';
+  const allergy = String(chart.allergies || '').trim();
+  const hasReportedAllergy = allergy && !/^(none|no known)/i.test(allergy);
+  const details = [
+    ['Record date', item.date && formatDate(item.date, { month: 'short', day: 'numeric', year: 'numeric' })],
+    ['Start date', item.startDate && formatDate(item.startDate, { month: 'short', day: 'numeric', year: 'numeric' })],
+    ['Review / stop date', item.endDate && formatDate(item.endDate, { month: 'short', day: 'numeric', year: 'numeric' })],
+    ['Dose', item.dose],
+    ['Route', item.route],
+    ['Frequency', item.frequency],
+    ['Duration', item.duration],
+    ['Quantity', item.quantity && item.quantity !== '—' ? item.quantity : ''],
+    ['Refills', item.refills && item.refills !== '—' ? item.refills : ''],
+    ['Prescriber', item.prescriber],
+    ['Pharmacy', item.pharmacy],
+    ['Indication / tooth', item.indication]
+  ].filter(([, value]) => value);
+  const summaryDetails = [item.dose, item.route, item.frequency].filter(Boolean).map(safe).join(' · ');
+  return `<details class="prescription-card">
+    <summary class="prescription-card-summary">
+      <div class="prescription-card-header"><div class="prescription-medication"><span class="prescription-icon" aria-hidden="true">℞</span><div><h3>${safe(item.medication || 'Medication not named')}${item.strength && item.strength !== 'Not specified' ? ` <span>${safe(item.strength)}</span>` : ''}</h3><small>${safe(patient?.name || 'Unknown patient')} · ${safe(item.date ? formatDate(item.date, { month: 'short', day: 'numeric', year: 'numeric' }) : 'Date not recorded')}</small></div></div><div class="prescription-summary-status">${statusBadge(recordStatus)}<span class="prescription-expand-label">Details</span></div></div>
+      ${summaryDetails ? `<span class="prescription-summary-details">${summaryDetails}</span>` : ''}
+      ${hasReportedAllergy ? `<span class="prescription-allergy-flag">Reported sensitivity · ${safe(allergy)}</span>` : ''}
+    </summary>
+    <div class="prescription-card-expanded">
+      ${showPatient ? `<div class="prescription-patient"><span class="person-avatar">${safe(initials(patient?.name || '?'))}</span><div><strong>${safe(patient?.name || 'Unknown patient')}</strong><small>${safe(patient?.phone || 'No phone recorded')}</small></div></div>` : ''}
+      ${details.length ? `<dl class="prescription-detail-grid">${details.map(([label, value]) => `<div><dt>${safe(label)}</dt><dd>${safe(value)}</dd></div>`).join('')}</dl>` : '<p class="prescription-detail-empty">Dose, route, timing, quantity, and pharmacy details have not been entered.</p>'}
+      ${item.directions ? `<div class="prescription-instructions"><strong>Patient directions</strong><p>${safe(item.directions)}</p></div>` : ''}
+      ${item.notes ? `<div class="prescription-instructions"><strong>Record notes</strong><p>${safe(item.notes)}</p></div>` : ''}
+      ${hasReportedAllergy ? `<p class="prescription-allergy"><strong>Reported allergy / sensitivity:</strong> ${safe(allergy)} <span>This demo does not check medication interactions or clinical suitability.</span></p>` : ''}
+      <div class="prescription-card-actions"><button class="table-action" type="button" data-prescription-edit="${safe(item.id)}">Edit record</button></div>
+    </div>
+  </details>`;
+}
+
+function prescriptionsPage() {
+  const statusCounts = {
+    all: data.prescriptions.length,
+    Draft: data.prescriptions.filter((item) => (item.status || 'Draft') === 'Draft').length,
+    Active: data.prescriptions.filter((item) => item.status === 'Active').length,
+    Completed: data.prescriptions.filter((item) => item.status === 'Completed').length,
+    Discontinued: data.prescriptions.filter((item) => item.status === 'Discontinued').length
+  };
+  const records = data.prescriptions.filter((item) => {
+    const patient = patientById(item.patientId);
+    const status = item.status || 'Draft';
+    const matchesSearch = `${item.id} ${patient?.name || ''} ${item.medication || ''} ${item.strength || ''} ${item.dose || ''} ${item.route || ''} ${item.frequency || ''} ${item.duration || ''} ${item.quantity || ''} ${item.refills || ''} ${item.prescriber || ''} ${item.pharmacy || ''} ${item.indication || ''} ${item.directions || ''} ${item.notes || ''}`.toLowerCase().includes(prescriptionSearch.toLowerCase());
+    return matchesSearch && (prescriptionView === 'all' || status === prescriptionView);
+  }).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  const tabs = [
+    ['all', 'All records'], ['Draft', 'Draft'], ['Active', 'Active'],
+    ['Completed', 'Completed'], ['Discontinued', 'Discontinued']
+  ];
+  return `${pageHeading('CLINICAL WORKSPACE', 'Prescriptions', 'Review and organize patient medication records in one place.', '<button class="button button-primary" data-action="add-prescription">＋ New prescription draft</button>')}
+    <aside class="prescription-safety-notice" role="note"><strong>Demo medication records only</strong><span>This workspace does not provide prescribing advice, allergy or interaction checks, signatures, or pharmacy transmission. Use fictional records and have a licensed clinician verify all details outside this demo.</span></aside>
+    <div class="metrics-grid prescription-metrics">
+      <article class="metric-card"><div class="metric-top">All records</div><div class="metric-value">${statusCounts.all}</div><div class="metric-foot">Stored in this browser</div></article>
+      <article class="metric-card"><div class="metric-top">Draft</div><div class="metric-value">${statusCounts.Draft}</div><div class="metric-foot">Not signed or sent</div></article>
+      <article class="metric-card"><div class="metric-top">Active records</div><div class="metric-value">${statusCounts.Active}</div><div class="metric-foot">Demo tracking status only</div></article>
+      <article class="metric-card"><div class="metric-top">Closed records</div><div class="metric-value">${statusCounts.Completed + statusCounts.Discontinued}</div><div class="metric-foot">Completed or discontinued</div></article>
+    </div>
+    <section class="panel prescription-workspace">
+      <div class="chart-tabs prescription-tabs" role="tablist" aria-label="Filter prescription records">${tabs.map(([value, label]) => `<button role="tab" class="chart-tab ${prescriptionView === value ? 'active' : ''}" aria-label="${label} ${statusCounts[value]}" aria-selected="${prescriptionView === value}" data-prescription-view="${value}">${label} <span>${statusCounts[value]}</span></button>`).join('')}</div>
+      <div class="toolbar prescription-toolbar"><label class="search-box"><span aria-hidden="true">⌕</span><input id="prescription-search" type="search" aria-label="Search prescriptions" placeholder="Search patient, medication, pharmacy…" value="${safe(prescriptionSearch)}"></label><span class="prescription-result-count">${records.length} record${records.length === 1 ? '' : 's'}</span></div>
+      <div class="prescription-record-list">${records.map((item) => prescriptionCardMarkup(item)).join('') || `<div class="empty-state"><strong>${prescriptionSearch ? 'No matching records' : 'No prescriptions in this view'}</strong>${prescriptionSearch ? 'Try another patient, medication, or pharmacy search.' : 'Create a draft to document clinician-entered medication details.'}</div>`}</div>
+    </section>
+    <p class="demo-warning">Record status is for organizing this prototype only; it does not mean that a prescription has been clinically approved, signed, transmitted, or dispensed.</p>`;
+}
+
+const seedTreatmentPlans = [
+  { id: 'tp1', patientId: 'p2', procedure: 'Porcelain crown · Tooth 19', stage: 'Accepted', date: shiftDate(1), price: 1250 },
+  { id: 'tp2', patientId: 'p6', procedure: 'Crown restoration · Tooth 30', stage: 'Proposed', date: shiftDate(7), price: 1420 },
+  { id: 'tp3', patientId: 'p3', procedure: 'Initial exam & hygiene', stage: 'In progress', date: shiftDate(0), price: 285 },
+  { id: 'tp4', patientId: 'p5', procedure: 'Composite filling · Tooth 14', stage: 'In progress', date: shiftDate(4), price: 340 }
+];
+
+function treatmentsPage() {
+  const query = searchQuery.toLowerCase();
+  const stagesByView = {
+    proposed: ['Proposed'],
+    active: ['Accepted', 'In progress'],
+    completed: ['Completed']
+  };
+  const plans = data.treatmentPlans.filter((item) => stagesByView[treatmentView].includes(item.stage));
+  const matches = plans.filter((item) =>
+    `${patientById(item.patientId)?.name || ''} ${item.procedure} ${item.stage} ${item.notes || ''}`.toLowerCase().includes(query)
+  );
+  const rows = matches.map((item) => {
+    const patient = patientById(item.patientId);
+    const finished = item.stage === 'Completed';
+    const nextStage = { Proposed: 'Accept plan', Accepted: 'Start care', 'In progress': 'Complete' }[item.stage] || '';
+    const planDetailsAction = item.stage === 'Proposed'
+      ? `<button class="table-action" data-edit-treatment-plan="${safe(item.id)}">Edit plan</button>`
+      : `<button class="table-action" data-edit-treatment-notes="${safe(item.id)}">Edit notes</button>`;
+    const stageAction = finished ? '' : `<button class="table-action plan-action" data-plan-status="${safe(item.id)}">${nextStage}</button>`;
+    return `<tr><td><span class="table-primary">${safe(patient?.name || 'Unknown patient')}</span></td><td>${safe(item.procedure)}${item.notes ? `<div class="table-sub plan-note-preview" title="${safe(item.notes)}">Note: ${safe(item.notes)}</div>` : ''}</td><td>${statusBadge(item.stage)}</td><td>${safe(formatDate(item.date, { month: 'short', day: 'numeric', year: 'numeric' }))}</td><td>${money(item.price)}</td><td><div class="table-actions">${planDetailsAction}${stageAction}</div></td></tr>`;
+  }).join('');
+  return `${pageHeading('CLINICAL', 'Treatment plans', 'Proposed plans are editable. Accepted details lock; completing a plan requires a note, which remains editable.', '<button class="button" data-action="add-appointment">＋ Schedule visit</button><button class="button button-primary" data-action="add-treatment-plan">＋ New treatment plan</button>')}
+    <div class="summary-strip"><span><strong>${data.treatmentPlans.filter((t) => t.stage !== 'Completed').length}</strong> active plans</span><span><strong>${data.treatmentPlans.filter((t) => t.stage === 'Proposed').length}</strong> awaiting patient decision</span></div>
+    <div class="chart-tabs treatment-tabs" role="tablist" aria-label="Treatment plan status"><button role="tab" class="chart-tab ${treatmentView === 'proposed' ? 'active' : ''}" aria-selected="${treatmentView === 'proposed'}" data-treatment-view="proposed">Proposed · ${data.treatmentPlans.filter((item) => item.stage === 'Proposed').length}</button><button role="tab" class="chart-tab ${treatmentView === 'active' ? 'active' : ''}" aria-selected="${treatmentView === 'active'}" data-treatment-view="active">Active care · ${data.treatmentPlans.filter((item) => ['Accepted', 'In progress'].includes(item.stage)).length}</button><button role="tab" class="chart-tab ${treatmentView === 'completed' ? 'active' : ''}" aria-selected="${treatmentView === 'completed'}" data-treatment-view="completed">Completed · ${data.treatmentPlans.filter((item) => item.stage === 'Completed').length}</button></div>
+    <div class="toolbar"><label class="search-box"><span aria-hidden="true">⌕</span><input id="page-search" type="search" aria-label="Search treatment plans" placeholder="Search patient, procedure or stage…" value="${safe(searchQuery)}"></label><span class="text-link">${matches.length} plans</span></div>
+    <div class="table-wrap"><table class="treatment-table"><thead><tr><th>PATIENT</th><th>PROCEDURE</th><th>STAGE</th><th>NEXT VISIT</th><th>ESTIMATE</th><th>ACTION</th></tr></thead><tbody>${rows || `<tr><td colspan="6" class="table-empty">${query ? 'No plans match your search in this tab.' : `No ${treatmentView} plans yet.`}</td></tr>`}</tbody></table></div>`;
+}
+
+const seedInvoices = [
+  { id: 'INV-2048', patientId: 'p1', date: shiftDate(0), service: 'Routine cleaning & exam', total: 185, status: 'Paid' },
+  { id: 'INV-2047', patientId: 'p3', date: shiftDate(-1), service: 'New patient exam & X-rays', total: 265, status: 'Due' },
+  { id: 'INV-2046', patientId: 'p2', date: shiftDate(-2), service: 'Consultation', total: 95, status: 'Paid' },
+  { id: 'INV-2045', patientId: 'p5', date: shiftDate(-3), service: 'Composite filling', total: 340, status: 'Due' },
+  { id: 'INV-2044', patientId: 'p4', date: shiftDate(-5), service: 'Hygiene visit', total: 155, status: 'Paid' }
+];
+
+const seedPayments = seedInvoices
+  .filter((invoice) => invoice.status === 'Paid')
+  .map((invoice) => ({ id: `seed-${invoice.id}`, invoiceId: invoice.id, date: invoice.date, amount: invoice.total, method: 'Sample payment' }));
+
+function billingPage() {
+  const visibleInvoices = data.invoices.filter((invoice) => {
+    const patient = patientById(invoice.patientId);
+    const queryMatch = `${invoice.id} ${invoice.service} ${patient?.name || ''}`.toLowerCase().includes(billingSearch.toLowerCase());
+    const statusMatch = billingStatusFilter === 'All statuses' || invoiceStatus(invoice) === billingStatusFilter;
+    return queryMatch && statusMatch &&
+      (!billingDateFrom || invoice.date >= billingDateFrom) &&
+      (!billingDateTo || invoice.date <= billingDateTo);
+  }).sort((a, b) => {
+    if (billingSort === 'oldest') return a.date.localeCompare(b.date);
+    if (billingSort === 'due-soon') return invoiceDueDate(a).localeCompare(invoiceDueDate(b));
+    if (billingSort === 'balance-high') return invoiceBalanceCents(b) - invoiceBalanceCents(a);
+    return b.date.localeCompare(a.date);
+  });
+  const rows = visibleInvoices.map((invoice) => {
+    const patient = patientById(invoice.patientId);
+    const balance = invoiceBalance(invoice);
+    const paid = Number(invoice.paidAmount || 0);
+    const status = invoiceStatus(invoice);
+    return `<tr class="invoice-row" data-invoice-row="${safe(invoice.id)}" tabindex="0" aria-label="View billing summary for invoice ${safe(invoice.id)}"><td><span class="table-primary">${safe(invoice.id)}</span></td><td><span class="table-primary">${safe(patient?.name || '')}</span><div class="table-sub">${safe(invoice.service)}</div></td><td>${safe(formatDate(invoice.date, { month: 'short', day: 'numeric', year: 'numeric' }))}</td><td>${safe(formatDate(invoiceDueDate(invoice), { month: 'short', day: 'numeric', year: 'numeric' }))}</td><td>${moneyPrecise(invoice.total)}</td><td>${moneyPrecise(paid)}</td><td><strong>${moneyPrecise(balance)}</strong></td><td>${statusBadge(status)}${balance > 0 && paid > 0 ? '<div class="table-sub">Partial payment</div>' : ''}</td><td><div class="table-actions"><button class="table-action" type="button" data-invoice-edit="${safe(invoice.id)}">Edit invoice</button>${balance > 0 ? `<button class="table-action" type="button" data-invoice="${safe(invoice.id)}">Record payment</button>` : '<span class="table-sub">Settled</span>'}<button class="table-action" type="button" data-print-invoice="${safe(invoice.id)}">Print</button></div></td><td><button class="button button-small invoice-row-open" type="button" data-invoice-open-page="${safe(invoice.id)}" aria-label="Open billing page for ${safe(patient?.name || 'client')}">Open page ↗</button></td></tr>`;
+  }).join('');
+  const dueTotal = sumMoney(data.invoices, invoiceBalance);
+  const chargedTotal = sumMoney(data.invoices, (invoice) => invoice.total);
+  const paidTotal = sumMoney(data.invoices, (invoice) => invoice.paidAmount || 0);
+  const overdueInvoices = data.invoices.filter((invoice) => invoiceBalance(invoice) > 0 && invoiceDueDate(invoice) < dateKey(today));
+  const overdueTotal = sumMoney(overdueInvoices, invoiceBalance);
+  const patientAccounts = data.patients.map((patient) => {
+    const invoices = data.invoices.filter((invoice) =>
+      invoice.patientId === patient.id &&
+      (!billingDateFrom || invoice.date >= billingDateFrom) &&
+      (!billingDateTo || invoice.date <= billingDateTo)
+    );
+    const openInvoices = invoices.filter((invoice) => invoiceBalance(invoice) > 0)
+      .sort((a, b) => invoiceDueDate(a).localeCompare(invoiceDueDate(b)));
+    const charged = sumMoney(invoices, (invoice) => invoice.total);
+    const paid = sumMoney(invoices, (invoice) => invoice.paidAmount || 0);
+    const balance = sumMoney(invoices, invoiceBalance);
+    const nextDue = openInvoices[0];
+    const status = !balance ? 'Paid' : openInvoices.some((invoice) => invoiceStatus(invoice) === 'Overdue') ? 'Overdue' : paid ? 'Partially paid' : 'Due';
+    return { patient, invoices, charged, paid, balance, nextDue, status };
+  }).filter((account) => account.invoices.length > 0 &&
+      `${account.patient.name} ${account.patient.phone || ''} ${account.patient.email || ''}`.toLowerCase().includes(billingSearch.toLowerCase()) &&
+      (billingStatusFilter === 'All statuses' || account.status === billingStatusFilter))
+    .sort((a, b) => billingSort === 'due-soon'
+      ? (a.nextDue ? invoiceDueDate(a.nextDue) : '9999').localeCompare(b.nextDue ? invoiceDueDate(b.nextDue) : '9999')
+      : billingSort === 'oldest' ? a.invoices.map((invoice) => invoice.date).sort()[0].localeCompare(b.invoices.map((invoice) => invoice.date).sort()[0])
+        : billingSort === 'newest' ? b.invoices.map((invoice) => invoice.date).sort().slice(-1)[0].localeCompare(a.invoices.map((invoice) => invoice.date).sort().slice(-1)[0])
+          : b.balance - a.balance || a.patient.name.localeCompare(b.patient.name));
+  const accountRows = patientAccounts.map((account) =>
+    `<tr><td><span class="table-primary">${safe(account.patient.name)}</span><div class="table-sub">${account.invoices.length} invoice${account.invoices.length === 1 ? '' : 's'}</div></td><td>${moneyPrecise(account.charged)}</td><td>${moneyPrecise(account.paid)}</td><td><strong>${moneyPrecise(account.balance)}</strong></td><td>${account.nextDue ? safe(formatDate(invoiceDueDate(account.nextDue), { month: 'short', day: 'numeric', year: 'numeric' })) : '—'}</td><td>${statusBadge(account.status)}</td><td><div class="table-actions"><button class="table-action" data-account-open="${safe(account.patient.id)}">Open account</button>${account.nextDue ? `<button class="table-action" data-account-pay="${safe(account.nextDue.id)}">Record payment</button>` : ''}</div></td></tr>`
+  ).join('');
+  const visiblePayments = data.payments.filter((payment) => {
+    const invoice = data.invoices.find((item) => item.id === payment.invoiceId);
+    return `${payment.invoiceId} ${payment.method || ''} ${payment.reference || ''} ${patientById(invoice?.patientId)?.name || ''}`.toLowerCase().includes(billingSearch.toLowerCase()) &&
+      (!billingDateFrom || payment.date >= billingDateFrom) && (!billingDateTo || payment.date <= billingDateTo);
+  }).sort((a, b) => billingSort === 'oldest' ? a.date.localeCompare(b.date) : b.date.localeCompare(a.date));
+  const paymentRows = visiblePayments.map((payment) => {
+    const invoice = data.invoices.find((item) => item.id === payment.invoiceId);
+    const reversed = paymentNet(payment) === 0;
+    return `<tr><td>${safe(formatDate(payment.date, { month: 'short', day: 'numeric', year: 'numeric' }))}</td><td><button class="table-action" data-open-invoice="${safe(payment.invoiceId)}">${safe(payment.invoiceId)}</button></td><td>${safe(patientById(invoice?.patientId)?.name || 'Unknown patient')}</td><td>${safe(payment.method)}</td><td>${moneyPrecise(payment.amount)}${reversed ? '<div class="table-sub">Reversed</div>' : ''}</td><td><div class="table-actions"><button class="table-action" data-print-receipt="${safe(payment.id)}">Receipt</button>${!reversed ? `<button class="table-action destructive-link" data-reverse-payment="${safe(payment.id)}">Reverse</button>` : ''}</div></td></tr>`;
+  }).join('');
+  const reversalRows = (data.paymentReversals || []).filter((reversal) => {
+    const payment = data.payments.find((item) => item.id === reversal.paymentId);
+    const invoice = data.invoices.find((item) => item.id === payment?.invoiceId);
+    return payment && `${payment.invoiceId} ${patientById(invoice?.patientId)?.name || ''} ${reversal.reason}`.toLowerCase().includes(billingSearch.toLowerCase()) &&
+      (!billingDateFrom || reversal.date >= billingDateFrom) && (!billingDateTo || reversal.date <= billingDateTo);
+  }).map((reversal) => {
+    const payment = data.payments.find((item) => item.id === reversal.paymentId);
+    const invoice = data.invoices.find((item) => item.id === payment.invoiceId);
+    return `<tr><td>${safe(formatDate(reversal.date, { month: 'short', day: 'numeric', year: 'numeric' }))}</td><td><button class="table-action" data-open-invoice="${safe(payment.invoiceId)}">${safe(payment.invoiceId)}</button></td><td>${safe(patientById(invoice?.patientId)?.name || 'Unknown patient')}</td><td>Reversal · ${safe(reversal.reason)}</td><td>-${moneyPrecise(reversal.amount)}</td><td>Audit entry</td></tr>`;
+  }).join('');
+  const invoiceFilters = `<div class="toolbar billing-filters">
+    <label class="search-box"><span aria-hidden="true">⌕</span><input id="billing-search" type="search" aria-label="Search billing records" placeholder="Search patient, invoice or service…" value="${safe(billingSearch)}"></label>
+    <select class="select-control" id="billing-status-filter" aria-label="Filter billing status"><option>All statuses</option>${['Due', 'Partially paid', 'Overdue', 'Paid'].map((status) => `<option ${billingStatusFilter === status ? 'selected' : ''}>${status}</option>`).join('')}</select>
+    <label class="billing-date-filter">From<input class="select-control" id="billing-date-from" type="date" value="${safe(billingDateFrom)}"></label>
+    <label class="billing-date-filter">To<input class="select-control" id="billing-date-to" type="date" value="${safe(billingDateTo)}"></label>
+    <select class="select-control" id="billing-sort" aria-label="Sort billing records"><option value="newest" ${billingSort === 'newest' ? 'selected' : ''}>Newest first</option><option value="oldest" ${billingSort === 'oldest' ? 'selected' : ''}>Oldest first</option><option value="due-soon" ${billingSort === 'due-soon' ? 'selected' : ''}>Due date</option><option value="balance-high" ${billingSort === 'balance-high' ? 'selected' : ''}>Largest balance</option></select>
+  </div>`;
+  const auditRows = (data.billingAudit || []).filter((entry) =>
+    `${entry.action} ${entry.recordType} ${entry.recordId} ${entry.details}`.toLowerCase().includes(billingSearch.toLowerCase()) &&
+    (!billingDateFrom || entry.date >= billingDateFrom) && (!billingDateTo || entry.date <= billingDateTo)
+  ).map((entry) => `<tr><td>${safe(formatDate(entry.date, { month: 'short', day: 'numeric', year: 'numeric' }))}</td><td>${safe(entry.action)}</td><td>${safe(entry.recordType)} · ${safe(entry.recordId)}</td><td>${safe(entry.details)}</td></tr>`).join('');
+  const billingContent = billingView === 'accounts'
+    ? `${invoiceFilters}<div class="panel-header"><div><h2>Patient account balances</h2><p>Open an account or record a payment against its next due invoice</p></div><span class="text-link">${patientAccounts.length} records</span></div><div class="table-wrap"><table><thead><tr><th>PATIENT</th><th>TOTAL CHARGED</th><th>TOTAL PAID</th><th>OWED</th><th>NEXT DUE</th><th>ACCOUNT STATUS</th><th>ACTIONS</th></tr></thead><tbody>${accountRows || '<tr><td colspan="7" class="table-empty">No patient accounts match these filters.</td></tr>'}</tbody></table></div>`
+    : billingView === 'invoices'
+      ? `${invoiceFilters}<div class="panel-header"><div><h2>Invoice details</h2><p>Click a row for its summary, or use the actions to edit, pay, print, or open the client account</p></div><span class="text-link">${visibleInvoices.length} of ${data.invoices.length} records</span></div><div class="table-wrap"><table class="billing-invoice-table"><thead><tr><th>INVOICE</th><th>PATIENT &amp; SERVICE</th><th>ISSUED</th><th>DUE DATE</th><th>CHARGED</th><th>PAID</th><th>OWED</th><th>STATUS</th><th>ACTIONS</th><th>OPEN</th></tr></thead><tbody>${rows || '<tr><td colspan="10" class="table-empty">No invoices match these filters.</td></tr>'}</tbody></table></div>`
+      : billingView === 'payments'
+        ? `${invoiceFilters}<div class="panel-header"><div><h2>Payment activity</h2><p>Recorded collections and reversal entries</p></div><span class="text-link">${visiblePayments.length} payments</span></div><div class="table-wrap"><table><thead><tr><th>DATE</th><th>INVOICE</th><th>PATIENT</th><th>METHOD / NOTE</th><th>AMOUNT</th><th>ACTIONS</th></tr></thead><tbody>${paymentRows}${reversalRows || ''}${!paymentRows && !reversalRows ? '<tr><td colspan="6" class="table-empty">No payments match these filters.</td></tr>' : ''}</tbody></table></div>`
+        : `${invoiceFilters}<div class="panel-header"><div><h2>Billing audit history</h2><p>Invoice, payment, completion, and follow-up changes</p></div><span class="text-link">${data.billingAudit.length} events</span></div><div class="table-wrap"><table><thead><tr><th>DATE</th><th>ACTION</th><th>RECORD</th><th>DETAILS</th></tr></thead><tbody>${auditRows || '<tr><td colspan="4" class="table-empty">No billing events match these filters.</td></tr>'}</tbody></table></div>`;
+  return `${pageHeading('PRACTICE FINANCES', 'Billing', 'Track charges, collections, patient balances, and due dates.', '<button class="button" data-action="export-billing">↓ Export invoices</button><button class="button" data-action="export-payments">↓ Export payments</button><button class="button button-primary" data-action="add-invoice">＋ Create invoice</button>')}
+    <div class="billing-highlight"><div class="billing-box"><span>Total charged</span><strong>${moneyPrecise(chargedTotal)}</strong><small>Across ${data.invoices.length} invoices</small></div><div class="billing-box"><span>Paid so far</span><strong>${moneyPrecise(paidTotal)}</strong><small>Payments applied to invoices</small></div><div class="billing-box"><span>Still owed</span><strong>${moneyPrecise(dueTotal)}</strong><small>${data.invoices.filter((invoice) => invoiceBalance(invoice) > 0).length} open invoices</small></div><div class="billing-box overdue-box"><span>Past due</span><strong>${moneyPrecise(overdueTotal)}</strong><small>${overdueInvoices.length} overdue invoices</small></div></div>
+    <div class="chart-tabs billing-tabs" role="tablist" aria-label="Billing records"><button role="tab" class="chart-tab ${billingView === 'accounts' ? 'active' : ''}" aria-selected="${billingView === 'accounts'}" data-billing-view="accounts">Patient accounts</button><button role="tab" class="chart-tab ${billingView === 'invoices' ? 'active' : ''}" aria-selected="${billingView === 'invoices'}" data-billing-view="invoices">Invoices</button><button role="tab" class="chart-tab ${billingView === 'payments' ? 'active' : ''}" aria-selected="${billingView === 'payments'}" data-billing-view="payments">Payments</button><button role="tab" class="chart-tab ${billingView === 'history' ? 'active' : ''}" aria-selected="${billingView === 'history'}" data-billing-view="history">History</button></div>
+    <div class="billing-content">${billingContent}</div><p class="demo-warning">Demo only: payments are not connected to a payment processor. Insurance contributions are estimates, not claim adjudication. New invoices default to a due date 30 days after issue.</p>`;
+}
+
+function billingPatientPage() {
+  const patient = patientById(activeBillingPatientId);
+  if (!patient) {
+    return `${pageHeading('PATIENT BILLING', 'Billing record unavailable', 'This patient could not be found.', '<button class="button" data-page="billing">← Back to billing</button>')}`;
+  }
+  const invoices = data.invoices.filter((invoice) => invoice.patientId === patient.id)
+    .sort((a, b) => b.date.localeCompare(a.date));
+  const invoiceIds = new Set(invoices.map((invoice) => invoice.id));
+  const payments = data.payments.filter((payment) => invoiceIds.has(payment.invoiceId))
+    .sort((a, b) => b.date.localeCompare(a.date));
+  const charged = sumMoney(invoices, (invoice) => invoice.total);
+  const paid = sumMoney(invoices, (invoice) => invoice.paidAmount || 0);
+  const balance = sumMoney(invoices, invoiceBalance);
+  const overdueInvoices = invoices.filter((invoice) => invoiceBalanceCents(invoice) > 0 && invoiceDueDate(invoice) < dateKey(today));
+  const overdue = sumMoney(overdueInvoices, invoiceBalance);
+  const invoiceRows = invoices.map((invoice) => {
+    const invoiceBalanceDue = invoiceBalance(invoice);
+    const invoicePaid = Number(invoice.paidAmount || 0);
+    return `<tr class="invoice-row ${invoice.id === activeBillingInvoiceId ? 'selected' : ''}" data-invoice-row="${safe(invoice.id)}" tabindex="0" aria-label="View billing summary for invoice ${safe(invoice.id)}"><td><span class="table-primary">${safe(invoice.id)}</span></td><td>${safe(invoice.service)}</td><td>${safe(formatDate(invoice.date, { month: 'short', day: 'numeric', year: 'numeric' }))}</td><td>${safe(formatDate(invoiceDueDate(invoice), { month: 'short', day: 'numeric', year: 'numeric' }))}</td><td>${moneyPrecise(invoice.total)}</td><td>${moneyPrecise(invoicePaid)}</td><td><strong>${moneyPrecise(invoiceBalanceDue)}</strong></td><td>${statusBadge(invoiceStatus(invoice))}</td><td><div class="table-actions"><button class="table-action" type="button" data-invoice-edit="${safe(invoice.id)}">Edit invoice</button>${invoiceBalanceDue > 0 ? `<button class="table-action" type="button" data-invoice="${safe(invoice.id)}">Record payment</button>` : '<span class="table-sub">Settled</span>'}<button class="table-action" type="button" data-print-invoice="${safe(invoice.id)}">Print</button></div></td></tr>`;
+  }).join('');
+  const paymentRows = payments.map((payment) => `<tr><td>${safe(formatDate(payment.date, { month: 'short', day: 'numeric', year: 'numeric' }))}</td><td><button class="table-action" data-open-invoice="${safe(payment.invoiceId)}">${safe(payment.invoiceId)}</button></td><td>${safe(payment.method)}</td><td>${moneyPrecise(paymentNet(payment))}${paymentNet(payment) === 0 ? '<div class="table-sub">Reversed</div>' : ''}</td><td><div class="table-actions"><button class="table-action" data-print-receipt="${safe(payment.id)}">Receipt</button>${paymentNet(payment) > 0 ? `<button class="table-action destructive-link" data-reverse-payment="${safe(payment.id)}">Reverse</button>` : ''}</div></td></tr>`).join('');
+  const tabs = `<div class="chart-tabs billing-detail-tabs" role="tablist" aria-label="Client billing records">
+    <button role="tab" class="chart-tab ${billingPatientTab === 'invoices' ? 'active' : ''}" aria-selected="${billingPatientTab === 'invoices'}" data-billing-patient-view="invoices">Invoices <span class="tab-count">${invoices.length}</span></button>
+    <button role="tab" class="chart-tab ${billingPatientTab === 'payments' ? 'active' : ''}" aria-selected="${billingPatientTab === 'payments'}" data-billing-patient-view="payments">Payments <span class="tab-count">${payments.length}</span></button>
+  </div>`;
+  const content = billingPatientTab === 'invoices'
+    ? `<div class="panel-header"><div><h2>Invoices</h2><p>Click an invoice row for its summary and editing actions</p></div><button class="button button-small" data-print-patient-statement="${safe(patient.id)}">Print statement</button></div><div class="table-wrap"><table><thead><tr><th>INVOICE</th><th>SERVICE</th><th>ISSUED</th><th>DUE DATE</th><th>CHARGED</th><th>PAID</th><th>OWED</th><th>STATUS</th><th>ACTIONS</th></tr></thead><tbody>${invoiceRows || '<tr><td colspan="9" class="table-empty">No invoices for this client.</td></tr>'}</tbody></table></div>`
+    : `<div class="panel-header"><div><h2>Payment history</h2><p>Payments recorded against this client's invoices</p></div></div><div class="table-wrap"><table><thead><tr><th>DATE</th><th>INVOICE</th><th>METHOD</th><th>NET AMOUNT</th><th>ACTIONS</th></tr></thead><tbody>${paymentRows || '<tr><td colspan="5" class="table-empty">No payments recorded for this client.</td></tr>'}</tbody></table></div>`;
+  const contact = [patient.phone, patient.email].filter(Boolean).map(safe).join(' · ') || 'No contact details recorded';
+  return `${pageHeading('PATIENT BILLING', safe(patient.name), contact, '<button class="button" data-page="billing">← Back to billing</button>')}
+    <div class="billing-highlight"><div class="billing-box"><span>Total charged</span><strong>${moneyPrecise(charged)}</strong><small>Across ${invoices.length} invoices</small></div><div class="billing-box"><span>Paid so far</span><strong>${moneyPrecise(paid)}</strong><small>Payments applied to invoices</small></div><div class="billing-box"><span>Balance owed</span><strong>${moneyPrecise(balance)}</strong><small>${invoices.filter((invoice) => invoiceBalance(invoice) > 0).length} open invoices</small></div><div class="billing-box overdue-box"><span>Overdue balance</span><strong>${moneyPrecise(overdue)}</strong><small>Past-due invoices</small></div></div>
+    ${tabs}<div class="billing-content">${content}</div>`;
+}
+
+const seedInventory = [
+  { id: 'product-gloves', sku: 'PPE-1001', name: 'Nitrile exam gloves', category: 'PPE · Box of 100', quantity: 24, unit: 'boxes', targetStock: 32, reorderPoint: 8, unitCost: 8.75, supplierId: 'supplier-northstar', location: 'Sterile storage · Shelf A' },
+  { id: 'product-resin', sku: 'RES-2001', name: 'Composite resin', category: 'Restorative · Syringe', quantity: 8, unit: 'syringes', targetStock: 25, reorderPoint: 6, unitCost: 31.5, supplierId: 'supplier-pacific', location: 'Clinical cabinet · Drawer 2' },
+  { id: 'product-lidocaine', sku: 'ANE-3001', name: 'Lidocaine 2%', category: 'Anesthetic · Cartridge', quantity: 42, unit: 'cartridges', targetStock: 62, reorderPoint: 16, unitCost: 2.4, supplierId: 'supplier-pacific', location: 'Locked medication cabinet' },
+  { id: 'product-cups', sku: 'HYG-4001', name: 'Polishing cups', category: 'Hygiene · Pack of 100', quantity: 3, unit: 'packs', targetStock: 17, reorderPoint: 4, unitCost: 12, supplierId: 'supplier-dental', location: 'Hygiene room · Shelf B' },
+  { id: 'product-pouches', sku: 'STR-5001', name: 'Sterilization pouches', category: 'Sterilization · Medium', quantity: 16, unit: 'boxes', targetStock: 31, reorderPoint: 8, unitCost: 11, supplierId: 'supplier-dental', location: 'Sterilization room' },
+  { id: 'product-alginate', sku: 'IMP-6001', name: 'Alginate impression', category: 'Impressions · 1 lb bag', quantity: 11, unit: 'bags', targetStock: 24, reorderPoint: 6, unitCost: 18, supplierId: 'supplier-northstar', location: 'Clinical cabinet · Drawer 4' }
+];
+
+const seedSuppliers = [
+  { id: 'supplier-northstar', name: 'Northstar Dental Supply', contact: 'Morgan Lee', email: 'orders@northstar.example', phone: '(800) 555-0101', accountNumber: 'NS-2841', terms: 'Net 30', address: '1200 Dental Way, San Francisco, CA', notes: 'Demo supplier record.' },
+  { id: 'supplier-pacific', name: 'Pacific Clinical Materials', contact: 'Jamie Rivera', email: 'sales@pacific.example', phone: '(800) 555-0127', accountNumber: 'PCM-1077', terms: 'Net 15', address: '82 Harbor Road, Oakland, CA', notes: 'Demo supplier record.' },
+  { id: 'supplier-dental', name: 'Dental Essentials Co.', contact: 'Taylor Quinn', email: 'support@essentials.example', phone: '(800) 555-0164', accountNumber: 'DEC-3910', terms: 'Due on receipt', address: '450 Supply Avenue, San Jose, CA', notes: 'Demo supplier record.' }
+];
+
+const seedPurchases = [
+  { id: 'PUR-1042', supplierId: 'supplier-northstar', productId: 'product-gloves', reference: 'NS-INV-418', purchaseDate: shiftDate(-25), dueDate: shiftDate(-4), quantity: 12, receivedQuantity: 12, unitCost: 8.75, paidAmount: 40, payments: [{ id: 'SUP-PAY-1042', date: shiftDate(-20), amount: 40, method: 'Bank transfer', reference: 'TX-1042' }], lotNumber: 'GLV-2408', expiryDate: '2027-12-31', notes: 'Demo purchase history.' },
+  { id: 'PUR-1041', supplierId: 'supplier-pacific', productId: 'product-resin', reference: 'PCM-INV-281', purchaseDate: shiftDate(-8), dueDate: shiftDate(7), quantity: 4, receivedQuantity: 2, unitCost: 31.5, paidAmount: 0, payments: [], lotNumber: 'CR-8821', expiryDate: '2027-08-31', notes: 'Demo purchase history.' },
+  { id: 'PUR-1040', supplierId: 'supplier-dental', productId: 'product-pouches', reference: 'DEC-INV-901', purchaseDate: shiftDate(-15), dueDate: shiftDate(-1), quantity: 6, receivedQuantity: 6, unitCost: 11, paidAmount: 66, payments: [{ id: 'SUP-PAY-1040', date: shiftDate(-14), amount: 66, method: 'Card', reference: '' }], lotNumber: 'SP-7710', expiryDate: '', notes: 'Demo purchase history.' }
+];
+
+function normalizeInventory(items) {
+  return items.map((item, index) => {
+    const quantity = Math.max(0, Number(item.quantity) || 0);
+    const targetStock = Math.max(1, Number(item.targetStock) || (item.level > 0
+      ? Math.round(quantity * 100 / Number(item.level))
+      : Math.max(1, quantity)));
+    return {
+      ...item,
+      id: item.id || `product-${index + 1}`,
+      sku: item.sku || `SUP-${String(index + 1).padStart(4, '0')}`,
+      quantity,
+      targetStock,
+      reorderPoint: Math.max(0, Number.isFinite(Number(item.reorderPoint))
+        ? Number(item.reorderPoint)
+        : Math.round(targetStock * 0.25)),
+      unitCost: item.unitCost === undefined || item.unitCost === null || !Number.isFinite(Number(item.unitCost))
+        ? null
+        : Math.max(0, Number(item.unitCost)),
+      supplierId: item.supplierId || '',
+      location: item.location || '',
+      notes: item.notes || '',
+      level: Math.min(100, Math.round(quantity / targetStock * 100))
+    };
+  });
+}
+
+function createOpeningInventoryHistory(items) {
+  return items.map((item) => ({
+    id: `opening-${item.id}`, productId: item.id, date: dateKey(today),
+    type: 'Opening balance', quantityDelta: item.quantity, balanceAfter: item.quantity,
+    reference: '', lotNumber: '', expiryDate: '', note: 'Starting quantity when inventory tracking was set up.'
+  }));
+}
+
+function supplierById(id) {
+  return data.suppliers.find((supplier) => supplier.id === id);
+}
+
+function purchaseBalance(purchase) {
+  return Math.max(0, purchaseTotal(purchase) - Number(purchase.paidAmount || 0));
+}
+
+function purchaseTotal(purchase) {
+  const subtotal = Number(purchase.quantity) * Number(purchase.unitCost);
+  return Math.max(0, subtotal + Number(purchase.tax || 0) + Number(purchase.shipping || 0) - Number(purchase.discount || 0));
+}
+
+function supplierBalance(supplierId) {
+  return data.purchases.reduce((total, purchase) =>
+    total + (purchase.supplierId === supplierId ? purchaseBalance(purchase) : 0), 0);
+}
+
+function purchaseStatus(purchase) {
+  const balance = purchaseBalance(purchase);
+  if (balance <= 0.005) return 'Paid';
+  if (purchase.dueDate && purchase.dueDate < dateKey(today)) return 'Overdue';
+  return Number(purchase.paidAmount || 0) > 0 ? 'Partially paid' : 'Due';
+}
+
+function inventoryMovement(item, type, quantityDelta, note, purchase = null) {
+  item.quantity = Math.max(0, Number(item.quantity) + quantityDelta);
+  item.level = Math.min(100, Math.round(item.quantity / item.targetStock * 100));
+  data.inventoryHistory.unshift({
+    id: `stock-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    productId: item.id, date: dateKey(today), type, quantityDelta,
+    balanceAfter: item.quantity, reference: purchase?.reference || '',
+    lotNumber: purchase?.lotNumber || '', expiryDate: purchase?.expiryDate || '', note
+  });
+}
+
+let inventoryView = 'products';
+let inventoryPurchaseTab = 'bills';
+let inventoryItemTab = 'overview';
+
+function inventoryPage() {
+  const query = searchQuery.toLowerCase();
+  const actions = {
+    products: '<button class="button" data-action="export-inventory">↓ Export products</button><button class="button button-primary" data-action="add-supply">＋ Add product</button>',
+    suppliers: '<button class="button button-primary" data-action="add-supplier">＋ Add supplier</button>',
+    purchases: `${inventoryPurchaseTab === 'payments'
+      ? '<button class="button" data-action="export-supplier-payments">↓ Export payments</button>'
+      : '<button class="button" data-action="export-purchases">↓ Export purchases</button>'}<button class="button button-primary" data-action="purchase-stock">＋ Record purchase</button>`,
+    history: '<button class="button" data-action="export-stock-history">↓ Export history</button>'
+  };
+  const tabs = `<div class="chart-tabs inventory-tabs" role="tablist" aria-label="Inventory sections">
+    <button role="tab" class="chart-tab ${inventoryView === 'products' ? 'active' : ''}" aria-selected="${inventoryView === 'products'}" data-inventory-view="products">Products</button>
+    <button role="tab" class="chart-tab ${inventoryView === 'suppliers' ? 'active' : ''}" aria-selected="${inventoryView === 'suppliers'}" data-inventory-view="suppliers">Suppliers</button>
+    <button role="tab" class="chart-tab ${inventoryView === 'purchases' ? 'active' : ''}" aria-selected="${inventoryView === 'purchases'}" data-inventory-view="purchases">Purchases &amp; payables</button>
+    <button role="tab" class="chart-tab ${inventoryView === 'history' ? 'active' : ''}" aria-selected="${inventoryView === 'history'}" data-inventory-view="history">Stock history</button>
+  </div>`;
+  let content = '';
+  if (inventoryView === 'products') content = inventoryProductsView(query);
+  if (inventoryView === 'suppliers') content = inventorySuppliersView(query);
+  if (inventoryView === 'purchases') content = inventoryPurchasesView(query);
+  if (inventoryView === 'history') content = inventoryHistoryView(query);
+  return `${pageHeading('PRACTICE OPERATIONS', 'Inventory & purchasing', 'Manage products, suppliers, incoming stock, vendor bills, and stock history.', actions[inventoryView])}
+    ${tabs}${content}<p class="demo-warning">Supplier balances are calculated from purchase records entered here. This demo does not send orders, process payments, or replace accounting software.</p>`;
+}
+
+function inventoryProductsView(query) {
+  const matches = data.inventory.map((item, index) => ({ item, index })).filter(({ item }) =>
+    `${item.name} ${item.sku} ${item.category} ${item.quantity} ${item.unit} ${supplierById(item.supplierId)?.name || ''}`.toLowerCase().includes(query)
+  );
+  const rows = matches.map(({ item, index }) => `<tr class="inventory-row" data-inventory-index="${index}">
+    <td><button class="inventory-item-link" type="button" data-inventory-index="${index}" aria-label="View details for ${safe(item.name)}">${safe(item.name)}</button><div class="table-sub">${safe(item.sku)}</div></td>
+    <td>${safe(item.category || '—')}</td><td>${item.quantity} ${safe(item.unit)}</td>
+    <td>${item.quantity <= item.reorderPoint ? statusBadge('Low stock') : statusBadge('In stock')}</td>
+    <td>${safe(supplierById(item.supplierId)?.name || 'Not assigned')}</td><td>${item.unitCost === null ? 'Not recorded' : moneyPrecise(item.unitCost)}</td>
+    <td><button class="button button-small inventory-row-open" type="button" data-inventory-open-page="${index}" aria-label="Open product page for ${safe(item.name)}">Open page ↗</button></td></tr>`).join('');
+  const knownStockValue = data.inventory.reduce((sum, item) => sum + (item.unitCost === null ? 0 : item.quantity * item.unitCost), 0);
+  const knownStockLabel = data.inventory.some((item) => item.unitCost !== null) ? moneyPrecise(knownStockValue) : 'Not available';
+  return `<div class="summary-strip"><span><strong>${data.inventory.length}</strong> products</span><span><strong>${data.inventory.filter((item) => item.quantity <= item.reorderPoint).length}</strong> at or below reorder point</span><span><strong>${knownStockLabel}</strong> estimated stock value from recorded unit costs</span></div>
+    <div class="toolbar"><label class="search-box"><span aria-hidden="true">⌕</span><input id="page-search" type="search" aria-label="Search products" placeholder="Search name, SKU, category or supplier…" value="${safe(searchQuery)}"></label><span class="text-link">${matches.length} products</span></div>
+    <div class="table-wrap"><table class="inventory-table inventory-product-table"><thead><tr><th>PRODUCT / SKU</th><th>CATEGORY</th><th>ON HAND</th><th>STATUS</th><th>PREFERRED SUPPLIER</th><th>LAST UNIT COST</th><th>ACTION</th></tr></thead><tbody>${rows || '<tr><td colspan="7" class="table-empty">No products match your search.</td></tr>'}</tbody></table></div>`;
+}
+
+function inventorySuppliersView(query) {
+  const suppliers = data.suppliers.filter((supplier) =>
+    `${supplier.name} ${supplier.contact} ${supplier.email} ${supplier.phone} ${supplier.accountNumber}`.toLowerCase().includes(query)
+  );
+  const rows = suppliers.map((supplier) => `<tr><td><button class="inventory-item-link" type="button" data-action="edit-supplier" data-supplier-id="${safe(supplier.id)}">${safe(supplier.name)}</button><div class="table-sub">${safe(supplier.accountNumber || 'No account number')}</div></td>
+    <td>${safe(supplier.contact || '—')}<div class="table-sub">${safe(supplier.email || '—')}</div></td><td>${safe(supplier.phone || '—')}</td>
+    <td>${safe(supplier.terms || '—')}</td><td>${data.inventory.filter((item) => item.supplierId === supplier.id).length}</td>
+    <td>${moneyPrecise(supplierBalance(supplier.id))}</td><td><button class="button button-small" type="button" data-action="purchase-stock" data-supplier-id="${safe(supplier.id)}">Record purchase</button></td></tr>`).join('');
+  return `<div class="summary-strip"><span><strong>${data.suppliers.length}</strong> suppliers</span><span><strong>${moneyPrecise(data.purchases.reduce((sum, purchase) => sum + purchaseBalance(purchase), 0))}</strong> total outstanding</span></div>
+    <div class="toolbar"><label class="search-box"><span aria-hidden="true">⌕</span><input id="page-search" type="search" aria-label="Search suppliers" placeholder="Search supplier, contact, email or account…" value="${safe(searchQuery)}"></label><span class="text-link">${suppliers.length} suppliers</span></div>
+    <div class="table-wrap"><table class="inventory-table inventory-supplier-table"><thead><tr><th>SUPPLIER</th><th>CONTACT</th><th>PHONE</th><th>TERMS</th><th>PRODUCTS</th><th>OWED</th><th>ACTION</th></tr></thead><tbody>${rows || '<tr><td colspan="7" class="table-empty">No suppliers match your search.</td></tr>'}</tbody></table></div>`;
+}
+
+function inventoryPurchasesView(query) {
+  const purchases = [...data.purchases].sort((a, b) => b.purchaseDate.localeCompare(a.purchaseDate));
+  const matches = purchases.filter((purchase) => {
+    const supplier = supplierById(purchase.supplierId);
+    const product = data.inventory.find((item) => item.id === purchase.productId);
+    return `${purchase.id} ${purchase.reference} ${supplier?.name || ''} ${product?.name || ''} ${product?.sku || ''}`.toLowerCase().includes(query);
+  });
+  const owed = data.purchases.reduce((sum, purchase) => sum + purchaseBalance(purchase), 0);
+  const overdue = data.purchases.filter((purchase) => purchaseStatus(purchase) === 'Overdue').reduce((sum, purchase) => sum + purchaseBalance(purchase), 0);
+  const rows = matches.map((purchase) => {
+    const product = data.inventory.find((item) => item.id === purchase.productId);
+    const balance = purchaseBalance(purchase);
+    const received = purchase.receivedQuantity >= purchase.quantity;
+    return `<tr><td>${safe(purchase.reference || purchase.id)}<div class="table-sub">${safe(purchase.id)}</div></td>
+      <td>${safe(supplierById(purchase.supplierId)?.name || 'Unknown supplier')}</td><td>${safe(product?.name || 'Product removed')}</td>
+      <td>${safe(formatDate(purchase.purchaseDate, { month: 'short', day: 'numeric', year: 'numeric' }))}</td>
+      <td>${safe(purchase.receivedQuantity)} / ${safe(purchase.quantity)} ${safe(product?.unit || '')}</td>
+      <td>${moneyPrecise(purchaseTotal(purchase))}</td><td>${moneyPrecise(purchase.paidAmount || 0)}</td>
+      <td>${moneyPrecise(balance)}</td><td>${safe(purchase.dueDate ? formatDate(purchase.dueDate, { month: 'short', day: 'numeric', year: 'numeric' }) : '—')}</td>
+      <td>${statusBadge(purchaseStatus(purchase))}</td><td>${received ? '<span class="table-sub">Received</span>' : `<button class="button button-small" type="button" data-action="receive-purchase" data-purchase-id="${safe(purchase.id)}">Receive</button>`}
+      ${balance > 0 ? `<button class="button button-small" type="button" data-action="pay-purchase" data-purchase-id="${safe(purchase.id)}">Pay</button>` : ''}</td></tr>`;
+  }).join('');
+  const paymentEntries = data.purchases.flatMap((purchase) =>
+    (purchase.payments || []).map((payment) => ({ purchase, payment }))
+  ).sort((a, b) => b.payment.date.localeCompare(a.payment.date));
+  const matchingPayments = paymentEntries.filter(({ purchase, payment }) => {
+    const supplier = supplierById(purchase.supplierId);
+    const product = data.inventory.find((item) => item.id === purchase.productId);
+    return `${supplier?.name || ''} ${purchase.reference || ''} ${purchase.id} ${product?.name || ''} ${payment.method || ''} ${payment.reference || ''} ${payment.notes || ''}`.toLowerCase().includes(query);
+  });
+  const paymentRows = matchingPayments.map(({ purchase, payment }) => `<tr><td>${safe(formatDate(payment.date, { month: 'short', day: 'numeric', year: 'numeric' }))}</td><td>${safe(supplierById(purchase.supplierId)?.name || 'Unknown supplier')}</td><td>${safe(purchase.reference || purchase.id)}</td><td>${safe(data.inventory.find((item) => item.id === purchase.productId)?.name || 'Product removed')}</td><td>${safe(payment.method)}</td><td>${safe(payment.reference || '—')}</td><td>${moneyPrecise(payment.amount)}</td></tr>`).join('');
+  const purchaseTabs = `<div class="chart-tabs inventory-detail-tabs" role="tablist" aria-label="Supplier purchase records">
+    <button role="tab" class="chart-tab ${inventoryPurchaseTab === 'bills' ? 'active' : ''}" aria-selected="${inventoryPurchaseTab === 'bills'}" data-purchase-view="bills">Bills &amp; payables <span class="tab-count">${data.purchases.length}</span></button>
+    <button role="tab" class="chart-tab ${inventoryPurchaseTab === 'payments' ? 'active' : ''}" aria-selected="${inventoryPurchaseTab === 'payments'}" data-purchase-view="payments">Payment history <span class="tab-count">${paymentEntries.length}</span></button>
+  </div>`;
+  const purchaseContent = inventoryPurchaseTab === 'bills'
+    ? `<div class="toolbar"><label class="search-box"><span aria-hidden="true">⌕</span><input id="page-search" type="search" aria-label="Search purchases" placeholder="Search invoice, supplier or product…" value="${safe(searchQuery)}"></label><span class="text-link">${matches.length} purchases</span></div>
+      <div class="table-wrap"><table class="inventory-table inventory-purchase-table"><thead><tr><th>SUPPLIER INVOICE</th><th>SUPPLIER</th><th>PRODUCT</th><th>BILL DATE</th><th>RECEIVED</th><th>BILL TOTAL</th><th>PAID</th><th>OWED</th><th>DUE DATE</th><th>PAYMENT STATUS</th><th>ACTIONS</th></tr></thead><tbody>${rows || '<tr><td colspan="11" class="table-empty">No purchase records yet. Record a supplier bill to track costs and amounts owed.</td></tr>'}</tbody></table></div>`
+    : `<div class="toolbar"><label class="search-box"><span aria-hidden="true">⌕</span><input id="page-search" type="search" aria-label="Search supplier payments" placeholder="Search supplier, invoice, product or payment reference…" value="${safe(searchQuery)}"></label><span class="text-link">${matchingPayments.length} payments</span></div>
+      <div class="table-wrap"><table class="inventory-table inventory-payment-table"><thead><tr><th>DATE</th><th>SUPPLIER</th><th>INVOICE</th><th>PRODUCT</th><th>METHOD</th><th>REFERENCE</th><th>AMOUNT</th></tr></thead><tbody>${paymentRows || '<tr><td colspan="7" class="table-empty">Supplier payments will appear here.</td></tr>'}</tbody></table></div>`;
+  return `<div class="billing-highlight inventory-finance-highlight"><div class="billing-box"><span>Vendor bills</span><strong>${moneyPrecise(data.purchases.reduce((sum, purchase) => sum + purchaseTotal(purchase), 0))}</strong><small>${data.purchases.length} purchase records</small></div><div class="billing-box"><span>Paid to suppliers</span><strong>${moneyPrecise(data.purchases.reduce((sum, purchase) => sum + Number(purchase.paidAmount || 0), 0))}</strong><small>Recorded supplier payments</small></div><div class="billing-box"><span>Outstanding</span><strong>${moneyPrecise(owed)}</strong><small>Across all suppliers</small></div><div class="billing-box overdue-box"><span>Overdue</span><strong>${moneyPrecise(overdue)}</strong><small>Unpaid past-due bills</small></div></div>
+    ${purchaseTabs}${purchaseContent}`;
+}
+
+function inventoryHistoryView(query) {
+  const history = [...data.inventoryHistory].sort((a, b) => b.date.localeCompare(a.date));
+  const matches = history.filter((entry) => {
+    const product = data.inventory.find((item) => item.id === entry.productId);
+    return `${product?.name || ''} ${product?.sku || ''} ${entry.type} ${entry.reference} ${entry.lotNumber} ${entry.note}`.toLowerCase().includes(query);
+  });
+  const rows = matches.map((entry) => {
+    const product = data.inventory.find((item) => item.id === entry.productId);
+    const delta = Number(entry.quantityDelta) > 0 ? `+${entry.quantityDelta}` : String(entry.quantityDelta);
+    return `<tr><td>${safe(formatDate(entry.date, { month: 'short', day: 'numeric', year: 'numeric' }))}</td><td>${safe(product?.name || 'Product removed')}<div class="table-sub">${safe(product?.sku || '')}</div></td><td>${safe(entry.type)}</td><td>${safe(delta)} ${safe(product?.unit || '')}</td><td>${safe(entry.balanceAfter)} ${safe(product?.unit || '')}</td><td>${safe(entry.reference || '—')}</td><td>${safe(entry.lotNumber || '—')}${entry.expiryDate ? `<div class="table-sub">Exp. ${safe(formatDate(entry.expiryDate, { month: 'short', year: 'numeric' }))}</div>` : ''}</td><td>${safe(entry.note || '—')}</td></tr>`;
+  }).join('');
+  return `<div class="summary-strip"><span><strong>${data.inventoryHistory.length}</strong> stock events</span><span>Opening balances, receipts, and manual adjustments</span></div>
+    <div class="toolbar"><label class="search-box"><span aria-hidden="true">⌕</span><input id="page-search" type="search" aria-label="Search stock history" placeholder="Search product, event, invoice, lot or note…" value="${safe(searchQuery)}"></label><span class="text-link">${matches.length} events</span></div>
+    <div class="table-wrap"><table class="inventory-table inventory-history-table"><thead><tr><th>DATE</th><th>PRODUCT</th><th>EVENT</th><th>CHANGE</th><th>BALANCE AFTER</th><th>REFERENCE</th><th>LOT / EXPIRY</th><th>NOTES</th></tr></thead><tbody>${rows || '<tr><td colspan="8" class="table-empty">No stock events match your search.</td></tr>'}</tbody></table></div>`;
+}
+
+function inventoryItemPage() {
+  const item = data.inventory[activeInventoryIndex];
+  if (!item) {
+    return `${pageHeading('PRACTICE OPERATIONS', 'Stock item not found', 'This item may have been removed from the inventory list.', '<button class="button" data-action="inventory-list">← Back to inventory</button>')}
+      <div class="empty-state">Choose an item from the inventory list to view its details.</div>`;
+  }
+  const level = Math.max(0, Math.min(100, Number(item.level) || 0));
+  const status = item.quantity <= item.reorderPoint ? 'Low stock' : 'In stock';
+  const supplier = supplierById(item.supplierId);
+  const purchases = data.purchases.filter((purchase) => purchase.productId === item.id).sort((a, b) => b.purchaseDate.localeCompare(a.purchaseDate));
+  const movements = data.inventoryHistory.filter((entry) => entry.productId === item.id).sort((a, b) => b.date.localeCompare(a.date));
+  const purchaseRows = purchases.map((purchase) => `<tr><td>${safe(purchase.reference || purchase.id)}</td><td>${safe(formatDate(purchase.purchaseDate, { month: 'short', day: 'numeric', year: 'numeric' }))}</td><td>${safe(supplierById(purchase.supplierId)?.name || 'Unknown supplier')}</td><td>${safe(purchase.receivedQuantity)} / ${safe(purchase.quantity)} ${safe(item.unit)}</td><td>${moneyPrecise(purchaseTotal(purchase))}</td><td>${moneyPrecise(purchaseBalance(purchase))}</td><td>${statusBadge(purchaseStatus(purchase))}</td></tr>`).join('');
+  const movementRows = movements.map((entry) => `<tr><td>${safe(formatDate(entry.date, { month: 'short', day: 'numeric', year: 'numeric' }))}</td><td>${safe(entry.type)}</td><td>${entry.quantityDelta > 0 ? '+' : ''}${safe(entry.quantityDelta)} ${safe(item.unit)}</td><td>${safe(entry.balanceAfter)} ${safe(item.unit)}</td><td>${safe(entry.reference || '—')}</td><td>${safe(entry.lotNumber || '—')}</td><td>${safe(entry.note || '—')}</td></tr>`).join('');
+  const itemTabs = `<div class="chart-tabs inventory-detail-tabs" role="tablist" aria-label="Product details">
+    <button role="tab" class="chart-tab ${inventoryItemTab === 'overview' ? 'active' : ''}" aria-selected="${inventoryItemTab === 'overview'}" data-inventory-item-view="overview">Stock overview</button>
+    <button role="tab" class="chart-tab ${inventoryItemTab === 'details' ? 'active' : ''}" aria-selected="${inventoryItemTab === 'details'}" data-inventory-item-view="details">Product &amp; supplier details</button>
+    <button role="tab" class="chart-tab ${inventoryItemTab === 'purchases' ? 'active' : ''}" aria-selected="${inventoryItemTab === 'purchases'}" data-inventory-item-view="purchases">Purchase history <span class="tab-count">${purchases.length}</span></button>
+    <button role="tab" class="chart-tab ${inventoryItemTab === 'movements' ? 'active' : ''}" aria-selected="${inventoryItemTab === 'movements'}" data-inventory-item-view="movements">Stock movements <span class="tab-count">${movements.length}</span></button>
+  </div>`;
+  const itemTabContent = {
+    overview: `<section class="panel"><div class="panel-header"><div><h2>Stock overview</h2><p>Current quantity and reorder status</p></div>${statusBadge(status)}</div><div class="inventory-stock-content"><div class="inventory-detail-grid"><div><span>Quantity on hand</span><strong>${safe(item.quantity)} ${safe(item.unit)}</strong></div><div><span>Stock status</span><strong>${status}</strong></div></div><div class="inventory-detail-level"><div><span>Stock level</span><strong>${level}% of target (${safe(item.quantity)} / ${safe(item.targetStock)})</strong></div><div class="table-progress" aria-label="${level}% of target"><span class="${status === 'Low stock' ? 'low' : ''}" style="width:${level}%"></span></div><small>Reorder point: ${safe(item.reorderPoint)} ${safe(item.unit)}. Reorder when on-hand stock reaches this quantity.</small></div></div></section>`,
+    details: `<section class="panel"><div class="panel-header"><div><h2>Product &amp; supplier details</h2><p>Costing, storage, and preferred vendor</p></div></div><dl class="inventory-item-info"><div><dt>SKU / product code</dt><dd>${safe(item.sku || 'Not recorded')}</dd></div><div><dt>Category / description</dt><dd>${safe(item.category || 'Not recorded')}</dd></div><div><dt>Unit of measure</dt><dd>${safe(item.unit || 'Not recorded')}</dd></div><div><dt>Preferred supplier</dt><dd>${safe(supplier?.name || 'Not assigned')}</dd></div><div><dt>Last unit cost</dt><dd>${item.unitCost === null ? 'Not recorded' : moneyPrecise(item.unitCost)}</dd></div><div><dt>Estimated stock value</dt><dd>${item.unitCost === null ? 'Not available' : moneyPrecise(item.quantity * item.unitCost)}</dd></div><div><dt>Storage location</dt><dd>${safe(item.location || 'Not recorded')}</dd></div><div><dt>Supplier account</dt><dd>${safe(supplier?.accountNumber || 'Not recorded')}</dd></div>${item.notes ? `<div><dt>Product notes</dt><dd>${safe(item.notes)}</dd></div>` : ''}</dl></section>`,
+    purchases: `<section class="panel inventory-history-panel"><div class="panel-header"><div><h2>Purchase history</h2><p>Supplier invoices, costs, and outstanding balances for this product</p></div><span class="text-link">${purchases.length} records</span></div><div class="table-wrap"><table><thead><tr><th>INVOICE</th><th>DATE</th><th>SUPPLIER</th><th>RECEIVED</th><th>TOTAL</th><th>OWED</th><th>STATUS</th></tr></thead><tbody>${purchaseRows || '<tr><td colspan="7" class="table-empty">No purchase records for this product yet.</td></tr>'}</tbody></table></div></section>`,
+    movements: `<section class="panel inventory-history-panel"><div class="panel-header"><div><h2>Stock movement history</h2><p>Opening balances, received quantities, and adjustments</p></div><span class="text-link">${movements.length} events</span></div><div class="table-wrap"><table><thead><tr><th>DATE</th><th>EVENT</th><th>CHANGE</th><th>BALANCE AFTER</th><th>REFERENCE</th><th>LOT</th><th>NOTES</th></tr></thead><tbody>${movementRows || '<tr><td colspan="7" class="table-empty">No stock events recorded.</td></tr>'}</tbody></table></div></section>`
+  }[inventoryItemTab] || '';
+  return `${pageHeading('PRACTICE OPERATIONS', safe(item.name), 'Product, supplier, cost, and stock movement record.', `<button class="button" data-action="inventory-list">← Back to inventory</button><button class="button" data-action="purchase-stock" data-product-id="${safe(item.id)}">＋ Record purchase</button><button class="button button-primary" data-action="edit-supply" data-inventory-edit="${activeInventoryIndex}">Edit product</button>`)}
+    ${itemTabs}${itemTabContent}`;
+}
+
+function teamPage() {
+  const permissions = {
+    'Practice owner': 'All areas (demo)',
+    Dentist: 'Schedule, charts, clinical notes',
+    'Dental hygienist': 'Schedule, assigned charts',
+    'Front desk': 'Appointments, demographics, billing'
+  };
+  const rows = data.staff.map((member) => `<tr><td><span class="table-primary">${safe(member.name)}</span><div class="table-sub">${safe(member.email)}</div></td><td>${safe(member.role)}</td><td>${safe(permissions[member.role] || 'Custom demo role')}</td><td>${statusBadge(member.status)}</td></tr>`).join('');
+  const teamTabs = `<div class="chart-tabs team-tabs" role="tablist" aria-label="Team and access views">
+    <button role="tab" class="chart-tab ${teamView === 'directory' ? 'active' : ''}" aria-selected="${teamView === 'directory'}" data-team-view="directory">Team directory</button>
+    <button role="tab" class="chart-tab ${teamView === 'roles' ? 'active' : ''}" aria-selected="${teamView === 'roles'}" data-team-view="roles">Role overview</button>
+  </div>`;
+  const teamContent = teamView === 'directory'
+    ? `<div class="table-wrap"><table><thead><tr><th>TEAM MEMBER</th><th>ROLE</th><th>EXAMPLE ACCESS</th><th>STATUS</th></tr></thead><tbody>${rows}</tbody></table></div>`
+    : `<section class="panel access-panel"><div class="panel-header"><div><h2>Role overview</h2><p>Example permissions for a typical clinic team</p></div></div><div class="role-grid"><article><strong>Practice owner</strong><span>Practice-wide settings, team, reports, and records.</span></article><article><strong>Clinical providers</strong><span>Appointments and assigned patient chart documentation.</span></article><article><strong>Front desk</strong><span>Scheduling, patient contact details, and billing workflows.</span></article></div></section>`;
+  return `${pageHeading('PRACTICE ADMINISTRATION', 'Team & access', 'Staff directory and example role boundaries.', '<button class="button button-primary" data-action="invite-staff">＋ Add team member</button>')}
+    ${teamTabs}${teamContent}
+    <p class="demo-warning">Role labels are illustrative only. This demo has no accounts, sign-in, or permission enforcement.</p>`;
+}
+
+function buildReportBuckets(period, endDate) {
+  const counts = { day: 14, week: 12, month: 12, quarter: 8, year: 5 };
+  const count = counts[period] || counts.month;
+  const anchor = new Date(`${endDate}T12:00:00`);
+  const starts = [];
+  if (period === 'day') {
+    for (let index = count - 1; index >= 0; index -= 1) starts.push(addDateDays(endDate, -index));
+  } else if (period === 'week') {
+    const currentWeek = weekDates(endDate)[0];
+    for (let index = count - 1; index >= 0; index -= 1) starts.push(addDateDays(currentWeek, -7 * index));
+  } else if (period === 'month') {
+    for (let index = count - 1; index >= 0; index -= 1) {
+      starts.push(dateKey(new Date(anchor.getFullYear(), anchor.getMonth() - index, 1, 12)));
+    }
+  } else if (period === 'quarter') {
+    const currentQuarterMonth = Math.floor(anchor.getMonth() / 3) * 3;
+    for (let index = count - 1; index >= 0; index -= 1) {
+      starts.push(dateKey(new Date(anchor.getFullYear(), currentQuarterMonth - index * 3, 1, 12)));
+    }
+  } else {
+    for (let index = count - 1; index >= 0; index -= 1) {
+      starts.push(dateKey(new Date(anchor.getFullYear() - index, 0, 1, 12)));
+    }
+  }
+  return starts.map((start, index) => {
+    const date = new Date(`${start}T12:00:00`);
+    let end;
+    let label;
+    if (period === 'day') {
+      end = start;
+      label = formatDate(start, { month: 'short', day: 'numeric' });
+    } else if (period === 'week') {
+      end = addDateDays(start, 6);
+      label = `${formatDate(start, { month: 'short', day: 'numeric' })}–${formatDate(end, { month: 'short', day: 'numeric' })}`;
+    } else if (period === 'month') {
+      end = dateKey(new Date(date.getFullYear(), date.getMonth() + 1, 0, 12));
+      label = formatDate(start, { month: 'short', year: '2-digit' });
+    } else if (period === 'quarter') {
+      end = dateKey(new Date(date.getFullYear(), date.getMonth() + 3, 0, 12));
+      label = `Q${Math.floor(date.getMonth() / 3) + 1} ${date.getFullYear()}`;
+    } else {
+      end = dateKey(new Date(date.getFullYear(), 11, 31, 12));
+      label = String(date.getFullYear());
+    }
+    if (index === starts.length - 1 && end > endDate) end = endDate;
+    return {
+      start, end, label, billed: 0, collected: 0, completedVisits: 0, uniquePatients: 0
+    };
+  });
+}
+
+function buildPeriodReport(period, endDate) {
+  const buckets = buildReportBuckets(period, endDate);
+  buckets.forEach((bucket) => {
+    const invoices = data.invoices.filter((invoice) => invoice.date >= bucket.start && invoice.date <= bucket.end);
+    const payments = data.payments.filter((payment) => payment.date >= bucket.start && payment.date <= bucket.end);
+    const visits = data.appointments.filter((appointment) =>
+      appointment.date >= bucket.start && appointment.date <= bucket.end && appointment.status === 'Completed'
+    );
+    bucket.billed = sumMoney(invoices, (invoice) => invoice.total || 0);
+    const reversals = (data.paymentReversals || []).filter((reversal) =>
+      reversal.date >= bucket.start && reversal.date <= bucket.end
+    );
+    bucket.collected = sumMoney(payments, (payment) => payment.amount || 0) -
+      sumMoney(reversals, (reversal) => reversal.amount || 0);
+    bucket.completedVisits = visits.length;
+    bucket.uniquePatients = new Set(visits.map((visit) => visit.patientId)).size;
+  });
+  const start = buckets[0].start;
+  const end = buckets[buckets.length - 1].end;
+  const completed = data.appointments.filter((appointment) =>
+    appointment.date >= start && appointment.date <= end && appointment.status === 'Completed'
+  );
+  return {
+    buckets, start, end,
+    billed: buckets.reduce((sum, bucket) => sum + bucket.billed, 0),
+    collected: buckets.reduce((sum, bucket) => sum + bucket.collected, 0),
+    completedVisits: completed.length,
+    uniquePatients: new Set(completed.map((visit) => visit.patientId)).size
+  };
+}
+
+function reportComparisonRows(buckets, firstKey, firstLabel, firstClass, secondKey, secondLabel, secondClass, maximum, formatter) {
+  return buckets.map((bucket) => {
+    const firstValue = bucket[firstKey];
+    const secondValue = bucket[secondKey];
+    const firstWidth = maximum ? Math.round(firstValue / maximum * 100) : 0;
+    const secondWidth = maximum ? Math.round(secondValue / maximum * 100) : 0;
+    const series = (label, className, value, width) =>
+      `<div class="period-series"><span>${label}</span><div class="period-track"><i class="${className}" style="width:${width}%"></i></div><strong>${formatter(value)}</strong></div>`;
+    return `<div class="period-chart-item" data-report-bucket="${safe(bucket.start)}"><span class="period-chart-label">${safe(bucket.label)}</span>${series(firstLabel, firstClass, firstValue, firstWidth)}${series(secondLabel, secondClass, secondValue, secondWidth)}</div>`;
+  }).join('');
+}
+
+function patientVolumeChartSvg(buckets, period) {
+  const width = 720;
+  const height = 270;
+  const left = 44;
+  const right = 18;
+  const top = 18;
+  const bottom = 48;
+  const plotWidth = width - left - right;
+  const plotHeight = height - top - bottom;
+  const largest = Math.max(0, ...buckets.map((bucket) => Math.max(bucket.uniquePatients, bucket.completedVisits)));
+  const axisMaximum = Math.max(1, Math.ceil(largest / 4)) * 4;
+  const x = (index) => buckets.length === 1 ? left + plotWidth / 2 : left + index * plotWidth / (buckets.length - 1);
+  const y = (value) => top + plotHeight - value / axisMaximum * plotHeight;
+  const grid = Array.from({ length: 5 }, (_, index) => {
+    const value = axisMaximum * index / 4;
+    const position = y(value);
+    return `<g><line x1="${left}" y1="${position}" x2="${width - right}" y2="${position}" class="volume-gridline"></line><text x="${left - 10}" y="${position + 4}" text-anchor="end" class="volume-axis-label">${Math.round(value)}</text></g>`;
+  }).join('');
+  const labelStep = Math.max(1, Math.ceil(buckets.length / 7));
+  const labels = buckets.map((bucket, index) =>
+    index % labelStep === 0 || index === buckets.length - 1
+      ? `<text x="${x(index)}" y="${height - 20}" text-anchor="middle" class="volume-axis-label">${safe(bucket.label)}</text>`
+      : ''
+  ).join('');
+  const series = (key, label, color) => {
+    const points = buckets.map((bucket, index) => `${x(index)},${y(bucket[key])}`).join(' ');
+    const dots = buckets.map((bucket, index) =>
+      `<circle cx="${x(index)}" cy="${y(bucket[key])}" r="3.5" fill="${color}"><title>${safe(bucket.label)}: ${bucket[key]} ${label.toLowerCase()}</title></circle>`
+    ).join('');
+    return `<polyline points="${points}" fill="none" stroke="${color}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></polyline>${dots}`;
+  };
+  return `<svg class="patient-volume-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="Unique patients and completed visits by ${safe(period)} period">
+    <title>Patient volume by ${safe(period)} period</title>
+    ${grid}${labels}
+    ${series('uniquePatients', 'Unique patients', '#9a8acb')}
+    ${series('completedVisits', 'Completed visits', '#34446f')}
+    <text x="14" y="${top + plotHeight / 2}" text-anchor="middle" transform="rotate(-90 14 ${top + plotHeight / 2})" class="volume-axis-title">Patients / visits</text>
+  </svg>`;
+}
+
+function reportsPage() {
+  const report = buildPeriodReport(reportPeriod, reportEndDate);
+  const rangeLabel = `${formatDate(report.start, { month: 'short', day: 'numeric', year: 'numeric' })} – ${formatDate(report.end, { month: 'short', day: 'numeric', year: 'numeric' })}`;
+  const completedAppointments = data.appointments.filter((appointment) =>
+    appointment.date >= report.start && appointment.date <= report.end && appointment.status === 'Completed'
+  );
+  const groupCounts = (key) => {
+    const groups = new Map();
+    completedAppointments.forEach((item) => groups.set(item[key], (groups.get(item[key]) || 0) + 1));
+    const maximum = Math.max(1, ...groups.values());
+    return [...groups.entries()].sort((a, b) => b[1] - a[1]).map(([label, count]) =>
+      `<div class="report-bar-row"><span>${safe(label)}</span><div class="report-track"><i style="width:${Math.round(count / maximum * 100)}%"></i></div><strong>${count}</strong></div>`
+    ).join('') || '<div class="empty-state">No completed visits in this period.</div>';
+  };
+  const revenueMaximum = Math.max(0, ...report.buckets.map((bucket) => Math.max(bucket.billed, bucket.collected)));
+  const metrics = [
+    ['Charges billed', moneyPrecise(report.billed), 'Invoices issued in this period'],
+    ['Payments collected', moneyPrecise(report.collected), 'Payments recorded in this period'],
+    ['Completed visits', report.completedVisits, 'Visits marked completed'],
+    ['Unique patients seen', report.uniquePatients, 'Distinct patients with completed visits']
+  ];
+  const periods = [['day', 'Daily'], ['week', 'Weekly'], ['month', 'Monthly'], ['quarter', 'Quarterly'], ['year', 'Yearly']];
+  const reportTabs = `<div class="chart-tabs report-tabs" role="tablist" aria-label="Report views">
+    <button role="tab" class="chart-tab ${reportView === 'revenue' ? 'active' : ''}" aria-selected="${reportView === 'revenue'}" data-report-view="revenue">Billed vs. collected</button>
+    <button role="tab" class="chart-tab ${reportView === 'volume' ? 'active' : ''}" aria-selected="${reportView === 'volume'}" data-report-view="volume">Patient volume</button>
+    <button role="tab" class="chart-tab ${reportView === 'procedure' ? 'active' : ''}" aria-selected="${reportView === 'procedure'}" data-report-view="procedure">By procedure</button>
+    <button role="tab" class="chart-tab ${reportView === 'provider' ? 'active' : ''}" aria-selected="${reportView === 'provider'}" data-report-view="provider">By provider</button>
+  </div>`;
+  const reportContent = {
+    revenue: `<section class="panel"><div class="panel-header"><div><h2>Billed vs. collected</h2><p>Charges follow invoice dates; collections follow payment dates.</p></div></div><div class="period-chart-legend"><span><i class="legend-billed"></i>Billed</span><span><i class="legend-collected"></i>Collected</span></div><div class="period-chart-list">${reportComparisonRows(report.buckets, 'billed', 'Billed', 'billed-bar', 'collected', 'Collected', 'collected-bar', revenueMaximum, moneyPrecise)}</div></section>`,
+    volume: `<section class="panel"><div class="panel-header"><div><h2>Patient volume trend</h2><p>Distinct patients and completed visits across ${safe(reportPeriod)} buckets.</p></div></div><div class="period-chart-legend"><span><i class="legend-patients"></i>Unique patients</span><span><i class="legend-visits"></i>Completed visits</span></div><div class="patient-volume-chart">${patientVolumeChartSvg(report.buckets, reportPeriod)}</div></section>`,
+    procedure: `<section class="panel"><div class="panel-header"><div><h2>Completed visits by procedure</h2><p>${safe(rangeLabel)}</p></div></div><div class="report-bars">${groupCounts('procedure')}</div></section>`,
+    provider: `<section class="panel"><div class="panel-header"><div><h2>Completed visits by provider</h2><p>${safe(rangeLabel)}</p></div></div><div class="report-bars">${groupCounts('provider')}</div></section>`
+  }[reportView] || '';
+  return `${pageHeading('PRACTICE PERFORMANCE', 'Reports', 'Compare charges, collected payments, completed visits, and patient volume.', '<button class="button button-primary" data-action="export-report">↓ Export selected report</button>')}
+    <div class="report-controls">
+      <label>View trend by<select id="report-period" class="select-control" aria-label="Report time period">${periods.map(([value, label]) => `<option value="${value}" ${reportPeriod === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+      <label>Through date<input id="report-end-date" class="select-control" type="date" value="${safe(reportEndDate)}" aria-label="Report end date" required></label>
+      <span>Showing ${periods.find(([value]) => value === reportPeriod)?.[1].toLowerCase()} buckets · ${safe(rangeLabel)}</span>
+    </div>
+    <div class="metrics-grid">${metrics.map(([label, value, detail]) => `<article class="metric-card"><div class="metric-top">${label}</div><div class="metric-value">${value}</div><div class="metric-foot">${detail}</div></article>`).join('')}</div>
+    ${reportTabs}${reportContent}
+    <p class="demo-warning">Reports use fictional browser records. Billed charges are not the same as cash received. Patient volume counts completed visits and distinct patients; this prototype is not a bookkeeping or tax system.</p>`;
+}
+
+function profilePage() {
+  const photo = profilePhotoDraft === null ? profile.photo : profilePhotoDraft;
+  const photoPreview = photo
+    ? `<img src="${safe(photo)}" alt="">`
+    : safe(profileInitials(profile.name));
+  return `${pageHeading('ACCOUNT', 'Profile', 'Update the practice owner’s contact details and profile picture.', '<button class="button button-primary" type="submit" form="profile-form">Save changes</button>')}
+    <div class="account-page-grid">
+      <form class="panel profile-editor-panel" id="profile-form">
+        <div class="panel-header"><div><h2>Personal details</h2><p>Shown in your account menu and profile.</p></div></div>
+        <div class="profile-editor">
+          <div class="profile-photo-column">
+            <div class="profile-photo-avatar" id="profile-image-preview" aria-label="Profile picture preview">${photoPreview}</div>
+            <label class="button button-quiet profile-photo-upload" for="profile-image-input">Choose photo</label>
+            <input id="profile-image-input" type="file" accept="image/jpeg,image/png,image/webp" hidden>
+            <button class="text-link profile-photo-remove" type="button" data-action="remove-profile-photo" ${photo ? '' : 'hidden'}>Remove photo</button>
+            <p class="field-help">JPG, PNG, or WebP. Images are resized before saving.</p>
+          </div>
+          <div class="profile-fields">
+            <label class="field"><span>Full name</span><input name="name" type="text" value="${safe(profile.name)}" maxlength="100" autocomplete="name" required></label>
+            <label class="field"><span>Email address</span><input name="email" type="email" value="${safe(profile.email)}" maxlength="254" autocomplete="email" required></label>
+            <label class="field"><span>Phone number</span><input name="phone" type="tel" value="${safe(profile.phone)}" maxlength="30" autocomplete="tel"></label>
+          </div>
+        </div>
+        <p class="profile-storage-note">Profile changes are saved in this browser only. They do not update a sign-in account.</p>
+      </form>
+      <aside class="panel account-info-panel">
+        <div class="panel-header"><div><h2>Account overview</h2><p>Your demo workspace details.</p></div></div>
+        <div class="account-info-row"><span>Role</span><strong>Practice owner</strong></div>
+        <div class="account-info-row"><span>Practice</span><strong>Meba Dental Clinic</strong></div>
+        <div class="account-info-row"><span>Account status</span><strong>Demo workspace</strong></div>
+        <p class="profile-storage-note">This prototype has no connected identity provider or cloud profile.</p>
+      </aside>
+    </div>`;
+}
+
+function settingsPage() {
+  return `${pageHeading('PREFERENCES', 'Settings', 'Manage your local reminders and account security options.', '<button class="button button-primary" type="submit" form="settings-form">Save preferences</button>')}
+    <div class="settings-page-grid">
+      <form class="panel settings-panel" id="settings-form">
+        <div class="panel-header"><div><h2>Notifications</h2><p>Preferences are saved in this browser.</p></div></div>
+        <label class="settings-row">
+          <span><strong>Billing reminders</strong><small>Show the payment reminder bell in the app header.</small></span>
+          <input type="checkbox" name="billingReminders" ${preferences.billingReminders ? 'checked' : ''}>
+        </label>
+        <label class="settings-row">
+          <span><strong>Appointment reminders</strong><small>Save your preference for appointment reminders. No messages are sent in this demo.</small></span>
+          <input type="checkbox" name="appointmentReminders" ${preferences.appointmentReminders ? 'checked' : ''}>
+        </label>
+        <label class="settings-row">
+          <span><strong>Weekly practice summary</strong><small>Save your preference for a weekly summary. Email delivery is not connected.</small></span>
+          <input type="checkbox" name="weeklySummary" ${preferences.weeklySummary ? 'checked' : ''}>
+        </label>
+      </form>
+      <section class="panel settings-panel security-panel">
+        <div class="panel-header"><div><h2>Account security</h2><p>Sign-in controls for your account.</p></div></div>
+        <div class="settings-row security-email-row">
+          <span><strong>Contact email</strong><small>${safe(profile.email || 'No email set')}</small></span>
+          <button class="button button-quiet" type="button" data-page="profile">Edit profile</button>
+        </div>
+        <div class="settings-row">
+          <span><strong>Login email</strong><small>Verification is required to change a sign-in email.</small></span>
+          <button class="button button-quiet" type="button" data-action="change-login-email">Change</button>
+        </div>
+        <div class="settings-row">
+          <span><strong>Password</strong><small>Use a secure password change flow for your account.</small></span>
+          <button class="button button-quiet" type="button" data-action="change-password">Change</button>
+        </div>
+        <p class="profile-storage-note">Sign-in and verification are not connected in this demo. No password is requested or stored, and these controls will not claim a change was made.</p>
+      </section>
+    </div>`;
+}
+
+const pages = { overview: overviewPage, appointments: appointmentsPage, patients: patientsPage, chart: patientChartPage, treatments: treatmentsPage, prescriptions: prescriptionsPage, billing: billingPage, 'billing-patient': billingPatientPage, inventory: inventoryPage, 'inventory-item': inventoryItemPage, reports: reportsPage, team: teamPage, profile: profilePage, settings: settingsPage };
+function updateAccountSummary() {
+  const name = document.querySelector('[data-account-name]');
+  const email = document.querySelector('[data-account-email]');
+  if (name) name.textContent = profile.name;
+  if (email) email.textContent = profile.email;
+  document.querySelectorAll('[data-account-avatar]').forEach((avatar) => {
+    avatar.replaceChildren();
+    if (profile.photo) {
+      const image = new Image();
+      image.alt = '';
+      image.src = profile.photo;
+      avatar.append(image);
+    } else {
+      avatar.textContent = profileInitials(profile.name);
+    }
+  });
+}
+
+function renderProfileImagePreview() {
+  const preview = document.getElementById('profile-image-preview');
+  if (!preview) return;
+  const photo = profilePhotoDraft === null ? profile.photo : profilePhotoDraft;
+  preview.replaceChildren();
+  if (photo) {
+    const image = new Image();
+    image.alt = '';
+    image.src = photo;
+    preview.append(image);
+  } else {
+    preview.textContent = profileInitials(document.querySelector('#profile-form [name="name"]')?.value || profile.name);
+  }
+  const removeButton = document.querySelector('[data-action="remove-profile-photo"]');
+  if (removeButton) removeButton.hidden = !photo;
+}
+
+function render() {
+  document.getElementById('page-content').innerHTML = pages[activePage]();
+  updateAccountSummary();
+  const billingReminder = document.querySelector('.billing-notification');
+  if (billingReminder) billingReminder.hidden = !preferences.billingReminders;
+  document.getElementById('nav-appointment-count').textContent = data.appointments.filter((item) => item.date === dateKey(today) && item.status !== 'Cancelled' && item.status !== 'Postponed').length;
+  document.getElementById('nav-prescription-count').textContent = data.prescriptions.filter((item) => (item.status || 'Draft') === 'Draft').length;
+  document.getElementById('topbar-date').textContent = formatDate(dateKey(today), { weekday: 'short', month: 'short', day: 'numeric' });
+  renderBillingNotifications();
+  document.querySelectorAll('.nav-item').forEach((item) => {
+    const active = item.dataset.page === activePage ||
+      (activePage === 'inventory-item' && item.dataset.page === 'inventory') ||
+      (activePage === 'billing-patient' && item.dataset.page === 'billing');
+    item.classList.toggle('active', active);
+    if (active) item.setAttribute('aria-current', 'page');
+    else item.removeAttribute('aria-current');
+  });
+  const tabMore = document.getElementById('tab-more');
+  if (tabMore) {
+    const primary = new Set(['overview', 'appointments', 'patients', 'billing', 'billing-patient']);
+    const secondary = !primary.has(activePage);
+    tabMore.classList.toggle('active', secondary);
+  }
+  if (renderedPage !== activePage) {
+    filtersOpen = false;
+    renderedPage = activePage;
+  }
+  polishResponsive();
+}
+
+function dueInvoices() {
+  const currentDate = dateKey(today);
+  return data.invoices
+    .filter((invoice) => invoiceBalanceCents(invoice) > 0 &&
+      (reminderFilter === 'overdue' ? invoiceDueDate(invoice) < currentDate
+        : reminderFilter === 'today' ? invoiceDueDate(invoice) === currentDate
+          : reminderFilter === 'upcoming' ? invoiceDueDate(invoice) > currentDate && invoiceDueDate(invoice) <= addDateDays(currentDate, 7)
+            : invoiceDueDate(invoice) <= currentDate))
+    .sort((a, b) => invoiceDueDate(a).localeCompare(invoiceDueDate(b)) || a.id.localeCompare(b.id));
+}
+
+function renderBillingNotifications() {
+  const toggle = document.querySelector('[data-billing-notifications]');
+  const count = document.getElementById('billing-notification-count');
+  const panel = document.getElementById('billing-notification-panel');
+  const invoices = dueInvoices();
+  const urgentCount = data.invoices.filter((invoice) => invoiceBalanceCents(invoice) > 0 && invoiceDueDate(invoice) <= dateKey(today)).length;
+  toggle.setAttribute('aria-label', `${urgentCount} patient payment reminder${urgentCount === 1 ? '' : 's'}`);
+  count.textContent = String(urgentCount);
+  count.hidden = urgentCount === 0;
+  panel.innerHTML = `<div class="billing-notification-heading"><strong>Payment reminders</strong><span>${urgentCount} due now</span></div>
+    <div class="billing-reminder-filters" role="tablist" aria-label="Filter payment reminders">
+      ${[['due', 'Due / overdue'], ['today', 'Due today'], ['overdue', 'Overdue'], ['upcoming', 'Next 7 days']].map(([value, label]) => `<button type="button" class="billing-reminder-filter ${reminderFilter === value ? 'active' : ''}" data-reminder-filter="${value}">${label}</button>`).join('')}
+    </div>
+    ${!invoices.length ? `<p class="billing-notification-empty">${reminderFilter === 'upcoming' ? 'No balances are due in the next 7 days.' : 'No unpaid balances in this reminder list.'}</p>` : `<div class="billing-notification-list">${invoices.map((invoice) => {
+      const patient = patientById(invoice.patientId);
+      const dueDate = invoiceDueDate(invoice);
+      const label = dueDate === dateKey(today) ? 'Due today'
+        : dueDate < dateKey(today) ? `Overdue · due ${formatDate(dueDate, { month: 'short', day: 'numeric', year: 'numeric' })}`
+          : `Due ${formatDate(dueDate, { month: 'short', day: 'numeric', year: 'numeric' })}`;
+      const latestFollowup = (data.communications || []).find((item) => item.invoiceId === invoice.id);
+      return `<div class="billing-notification-item">
+        <button type="button" class="billing-notification-open" data-billing-notification-invoice="${safe(invoice.id)}">
+          <span class="billing-notification-copy"><strong>${safe(patient?.name || 'Unknown patient')}</strong><small>${safe(invoice.service)}</small><small>${safe(label)}${latestFollowup ? ` · Contacted ${safe(formatDate(latestFollowup.date, { month: 'short', day: 'numeric' }))}` : ''}</small></span>
+          <strong class="billing-notification-balance">${moneyPrecise(invoiceBalance(invoice))}</strong>
+        </button>
+        <button type="button" class="billing-notification-followup" data-billing-followup="${safe(invoice.id)}">Log follow-up</button>
+      </div>`;
+    }).join('')}</div>`}`;
+}
+
+function nextInvoiceId() {
+  const base = `INV-${Date.now().toString().slice(-6)}`;
+  let candidate = base;
+  let suffix = 2;
+  while (data.invoices.some((invoice) => invoice.id === candidate)) {
+    candidate = `${base}-${suffix}`;
+    suffix += 1;
+  }
+  return candidate;
+}
+
+function invoiceLineMarkup(item, index) {
+  return `<div class="invoice-line-row" data-invoice-line-index="${index}">
+    ${field(`lineDescription-${index}`, 'Procedure / item', 'text', { full: true, value: item.description, placeholder: 'e.g. Exam, cleaning, X-rays' })}
+    ${field(`lineQuantity-${index}`, 'Qty', 'number', { min: '1', step: '1', value: item.quantity || 1 })}
+    ${field(`lineUnitPrice-${index}`, 'Unit fee ($)', 'number', { min: '0', step: '0.01', value: item.unitPrice ?? 0 })}
+    <button class="table-action destructive-link invoice-line-remove" type="button" data-remove-invoice-line="${index}" ${index === 0 ? 'disabled' : ''}>Remove item</button>
+  </div>`;
+}
+
+function invoiceLineEditorMarkup(items, totals = {}) {
+  return `<section class="invoice-line-editor full">
+    <div class="invoice-line-editor-heading"><strong>Invoice items</strong><button class="table-action" type="button" data-add-invoice-line>Add item</button></div>
+    <div id="invoice-line-list">${items.map((item, index) => invoiceLineMarkup(item, index)).join('')}</div>
+    <input type="hidden" name="lineCount" value="${items.length}">
+    ${field('tax', 'Tax / fees ($)', 'number', { min: '0', step: '0.01', value: totals.tax || 0 })}
+    ${field('discount', 'Discount ($)', 'number', { min: '0', step: '0.01', value: totals.discount || 0 })}
+    ${field('insuranceEstimate', 'Insurance contribution estimate ($)', 'number', { min: '0', step: '0.01', value: totals.insuranceEstimate || 0 })}
+    <p class="field-help full">The patient responsibility is item subtotal + tax − discount − estimated insurance. Confirm insurer payments separately; this demo does not submit or adjudicate claims.</p>
+    <div class="invoice-total-preview full" aria-live="polite"></div>
+  </section>`;
+}
+
+function collectInvoiceLines() {
+  return Array.from(formFields.querySelectorAll('.invoice-line-row')).map((row, index) => ({
+    description: row.querySelector(`[name="lineDescription-${index}"]`)?.value.trim() || '',
+    quantity: Number(row.querySelector(`[name="lineQuantity-${index}"]`)?.value),
+    unitPrice: Number(row.querySelector(`[name="lineUnitPrice-${index}"]`)?.value)
+  }));
+}
+
+function calculateInvoiceTotals(lines, taxValue, discountValue, insuranceValue) {
+  const subtotalCents = lines.reduce((sum, item) => {
+    const quantity = Number.isInteger(item.quantity) && item.quantity > 0 ? item.quantity : 0;
+    return sum + quantity * toCents(item.unitPrice);
+  }, 0);
+  const taxCents = toCents(taxValue || 0);
+  const discountCents = toCents(discountValue || 0);
+  const insuranceCents = toCents(insuranceValue || 0);
+  return { lines, subtotalCents, taxCents, discountCents, insuranceCents, totalCents: subtotalCents + taxCents - discountCents - insuranceCents };
+}
+
+function invoiceDraftTotals() {
+  return calculateInvoiceTotals(
+    collectInvoiceLines(),
+    formFields.querySelector('[name="tax"]')?.value || 0,
+    formFields.querySelector('[name="discount"]')?.value || 0,
+    formFields.querySelector('[name="insuranceEstimate"]')?.value || 0
+  );
+}
+
+function updateInvoiceDraftPreview() {
+  const preview = formFields.querySelector('.invoice-total-preview');
+  if (!preview) return;
+  const totals = invoiceDraftTotals();
+  preview.innerHTML = `<span>Subtotal <strong>${moneyPrecise(fromCents(totals.subtotalCents))}</strong></span>
+    <span>Tax / fees <strong>${moneyPrecise(fromCents(totals.taxCents))}</strong></span>
+    <span>Discount <strong>−${moneyPrecise(fromCents(totals.discountCents))}</strong></span>
+    <span>Insurance estimate <strong>−${moneyPrecise(fromCents(totals.insuranceCents))}</strong></span>
+    <span class="invoice-patient-total">Patient responsibility <strong>${moneyPrecise(fromCents(Math.max(0, totals.totalCents)))}</strong></span>`;
+}
+
+function resetInvoiceLineEditor(items) {
+  document.getElementById('invoice-line-list').innerHTML = items.map((item, index) => invoiceLineMarkup(item, index)).join('');
+  formFields.querySelector('[name="lineCount"]').value = String(items.length);
+  formFields.querySelectorAll('[data-remove-invoice-line]').forEach((button, index) => {
+    button.disabled = items.length <= 1;
+    button.dataset.removeInvoiceLine = String(index);
+  });
+  updateInvoiceDraftPreview();
+}
+
+function printBillingDocument(invoice, payment = null) {
+  const patient = patientById(invoice.patientId);
+  const lines = invoiceItems(invoice);
+  const printSheet = document.getElementById('billing-print-document') || document.createElement('article');
+  printSheet.id = 'billing-print-document';
+  printSheet.className = 'billing-print-document';
+  const documentTitle = payment ? 'Payment receipt' : 'Patient invoice';
+  const subtotal = invoice.subtotal ?? sumMoney(lines, (item) => Number(item.quantity) * Number(item.unitPrice));
+  const reversedAmount = payment ? fromCents(paymentReversalCents(payment)) : 0;
+  printSheet.innerHTML = `<header><h1>Meba Dental Clinic</h1><p>${documentTitle} · ${safe(invoice.id)}</p></header>
+    <section class="print-patient"><strong>${safe(patient?.name || 'Unknown patient')}</strong><span>${safe(patient?.phone || '')}</span><span>${safe(patient?.email || '')}</span></section>
+    ${payment ? `<p>Receipt date: ${safe(formatDate(payment.date, { month: 'long', day: 'numeric', year: 'numeric' }))}</p><p>Payment method: ${safe(payment.method)}</p>` : `<p>Invoice date: ${safe(formatDate(invoice.date, { month: 'long', day: 'numeric', year: 'numeric' }))} · Due: ${safe(formatDate(invoiceDueDate(invoice), { month: 'long', day: 'numeric', year: 'numeric' }))}</p>`}
+    <table><thead><tr><th>Description</th><th>Qty</th><th>Unit fee</th><th>Amount</th></tr></thead><tbody>${lines.map((item) => `<tr><td>${safe(item.description)}</td><td>${safe(item.quantity)}</td><td>${moneyPrecise(item.unitPrice)}</td><td>${moneyPrecise(fromCents(Number(item.quantity) * toCents(item.unitPrice)))}</td></tr>`).join('')}</tbody></table>
+    <dl><div><dt>Items subtotal</dt><dd>${moneyPrecise(subtotal)}</dd></div>${invoice.tax ? `<div><dt>Tax / fees</dt><dd>${moneyPrecise(invoice.tax)}</dd></div>` : ''}${invoice.discount ? `<div><dt>Discount</dt><dd>−${moneyPrecise(invoice.discount)}</dd></div>` : ''}${invoice.insuranceEstimate ? `<div><dt>Insurance estimate</dt><dd>−${moneyPrecise(invoice.insuranceEstimate)}</dd></div>` : ''}<div><dt>Patient responsibility</dt><dd>${moneyPrecise(invoice.total)}</dd></div>${payment ? `<div><dt>Payment received</dt><dd>${moneyPrecise(payment.amount)}</dd></div>${reversedAmount ? `<div><dt>Amount reversed</dt><dd>${moneyPrecise(reversedAmount)}</dd></div>` : ''}<div><dt>Net applied</dt><dd>${moneyPrecise(paymentNet(payment))}</dd></div><div><dt>Remaining balance</dt><dd>${moneyPrecise(invoiceBalance(invoice))}</dd></div>` : `<div><dt>Paid</dt><dd>${moneyPrecise(invoice.paidAmount || 0)}</dd></div><div><dt>Patient balance</dt><dd>${moneyPrecise(invoiceBalance(invoice))}</dd></div>`}</dl>
+    <p class="print-disclaimer">Demo record only · Not a tax invoice, insurance determination, or proof of processor settlement.</p>`;
+  if (!printSheet.isConnected) document.body.append(printSheet);
+  window.print();
+}
+
+function printPatientStatement(patientId) {
+  const patient = patientById(patientId);
+  if (!patient) return showToast('This patient could not be found.');
+  const invoices = data.invoices.filter((invoice) => invoice.patientId === patient.id);
+  const printSheet = document.getElementById('billing-print-document') || document.createElement('article');
+  printSheet.id = 'billing-print-document';
+  printSheet.className = 'billing-print-document';
+  printSheet.innerHTML = `<header><h1>Meba Dental Clinic</h1><p>Patient account statement</p></header>
+    <section class="print-patient"><strong>${safe(patient.name)}</strong><span>${safe(patient.phone || '')}</span><span>${safe(patient.email || '')}</span></section>
+    <table><thead><tr><th>Invoice</th><th>Service</th><th>Issued</th><th>Due</th><th>Charged</th><th>Paid</th><th>Balance</th><th>Status</th></tr></thead><tbody>${invoices.map((invoice) => `<tr><td>${safe(invoice.id)}</td><td>${safe(invoice.service)}</td><td>${safe(invoice.date)}</td><td>${safe(invoiceDueDate(invoice))}</td><td>${moneyPrecise(invoice.total)}</td><td>${moneyPrecise(invoice.paidAmount || 0)}</td><td>${moneyPrecise(invoiceBalance(invoice))}</td><td>${safe(invoiceStatus(invoice))}</td></tr>`).join('')}</tbody></table>
+    <dl><div><dt>Total charged</dt><dd>${moneyPrecise(sumMoney(invoices, (invoice) => invoice.total))}</dd></div><div><dt>Total paid</dt><dd>${moneyPrecise(sumMoney(invoices, (invoice) => invoice.paidAmount || 0))}</dd></div><div><dt>Balance owed</dt><dd>${moneyPrecise(sumMoney(invoices, invoiceBalance))}</dd></div></dl>
+    <p class="print-disclaimer">Demo record only · Not a tax invoice, insurance determination, or audited statement.</p>`;
+  if (!printSheet.isConnected) document.body.append(printSheet);
+  window.print();
+}
+
+const modal = document.getElementById('entry-modal');
+const formFields = document.getElementById('form-fields');
+let modalMode = '';
+
+function field(name, label, type, options = {}) {
+  const full = options.full ? ' full' : '';
+  const required = options.required === false ? '' : ' required';
+  let input;
+  if (type === 'select') {
+    input = `<select id="field-${name}" name="${name}"${required}>${options.options.map((option) => `<option value="${safe(option.value)}" ${option.selected ? 'selected' : ''}>${safe(option.label)}</option>`).join('')}</select>`;
+  } else if (type === 'textarea') {
+    input = `<textarea id="field-${name}" name="${name}" rows="${options.rows || 3}"${required} ${options.placeholder ? `placeholder="${safe(options.placeholder)}"` : ''}>${safe(options.value || '')}</textarea>`;
+  } else {
+    input = `<input id="field-${name}" name="${name}" type="${type}"${required}${options.min ? ` min="${options.min}"` : ''}${options.max ? ` max="${options.max}"` : ''}${options.step ? ` step="${options.step}"` : ''}${options.multiple ? ' multiple' : ''}${options.accept ? ` accept="${safe(options.accept)}"` : ''}${options.value !== undefined ? ` value="${safe(options.value)}"` : ''} ${options.placeholder ? `placeholder="${safe(options.placeholder)}"` : ''}>`;
+  }
+  return `<div class="field${full}"${options.hidden ? ' hidden' : ''}><label for="field-${name}">${label}</label>${input}</div>`;
+}
+
+function scheduleReasonOptions() {
+  return [
+    { value: '', label: 'Choose a reason' },
+    ...['Patient requested', 'Provider unavailable', 'Home visit logistics', 'Other'].map((value) => ({ value, label: value }))
+  ];
+}
+
+function appointmentFields(appointment = {}, options = {}) {
+  const patientId = appointment.patientId || activePatientId;
+  const visitType = appointment.visitType || 'Clinic';
+  return field('patientId', 'Patient', 'select', {
+    options: [{ value: '', label: 'Choose a patient', selected: !patientId }, ...data.patients.map((patient) => ({ value: patient.id, label: patient.name, selected: patient.id === patientId }))]
+  }) +
+    field('date', 'Date', 'date', {
+      value: appointment.date || dateKey(today),
+      min: options.minimumDate ? dateKey(today) : undefined
+    }) +
+    field('time', 'Start time', 'time', { value: appointment.time || '09:00', min: '08:00', max: '17:30' }) +
+    field('duration', 'Duration', 'select', { options: [{ value: '30', label: '30 minutes' }, { value: '45', label: '45 minutes' }, { value: '60', label: '60 minutes' }, { value: '90', label: '90 minutes' }].map((option) => ({ ...option, selected: Number(option.value) === Number(appointment.duration || 30) })) }) +
+    field('procedure', 'Procedure', 'text', { full: true, value: appointment.procedure || '', placeholder: 'e.g. Routine cleaning' }) +
+    field('provider', 'Provider', 'select', { full: true, options: [PRIMARY_PROVIDER, 'Dr. Marcus Reed', 'Jamie Park, RDH'].map((value) => ({ value, label: value, selected: value === appointment.provider || (!appointment.provider && value === PRIMARY_PROVIDER) })) }) +
+    field('visitType', 'Visit location', 'select', { full: true, options: ['Clinic', 'Home visit'].map((value) => ({ value, label: value, selected: value === visitType })) }) +
+    field('address', 'Home visit address', 'text', { full: true, value: appointment.address || '', placeholder: 'Enter the visit address', hidden: visitType !== 'Home visit', required: visitType === 'Home visit' }) +
+    field('accessNotes', 'Entry / parking instructions', 'textarea', { full: true, value: appointment.accessNotes || '', placeholder: 'Optional access or parking details', hidden: visitType !== 'Home visit', required: false }) +
+    (options.editing ? field('scheduleReason', 'Reason for date/time change', 'select', { full: true, hidden: true, required: false, options: scheduleReasonOptions() }) : '') +
+    '<p class="field-help full">Home visits reserve a fixed 30-minute travel buffer before and after the appointment for the same provider. No map or route calculation is used.</p>';
+}
+
+function syncHomeVisitFields() {
+  const isHomeVisit = document.getElementById('field-visitType')?.value === 'Home visit';
+  ['address', 'accessNotes'].forEach((name) => {
+    const input = document.getElementById(`field-${name}`);
+    if (!input) return;
+    input.closest('.field').hidden = !isHomeVisit;
+    input.required = name === 'address' && isHomeVisit;
+  });
+  const reason = document.getElementById('field-scheduleReason');
+  if (reason) {
+    const appointment = data.appointments.find((item) => item.id === editingAppointmentId);
+    const scheduleChanged = appointment && (
+      document.getElementById('field-date')?.value !== appointment.date ||
+      document.getElementById('field-time')?.value !== appointment.time
+    );
+    reason.closest('.field').hidden = !scheduleChanged;
+    reason.required = Boolean(scheduleChanged);
+  }
+}
+
+function openModal(mode, recordId = '') {
+  modalMode = mode;
+  modalRecordId = recordId;
+  if (mode !== 'edit-supply') inventoryEditReturnToModal = false;
+  editingPatientId = mode === 'edit-patient' ? recordId : '';
+  editingAppointmentId = mode === 'edit-appointment' ? recordId : '';
+  const submitButton = document.getElementById('form-submit');
+  submitButton.type = 'submit';
+  submitButton.removeAttribute('data-action');
+  submitButton.removeAttribute('data-inventory-edit');
+  submitButton.removeAttribute('data-invoice-id');
+  const openInventoryPageButton = document.getElementById('inventory-open-page');
+  openInventoryPageButton.hidden = true;
+  openInventoryPageButton.removeAttribute('data-inventory-open-page');
+  document.getElementById('form-error').textContent = '';
+  const todayValue = dateKey(today);
+  if (mode === 'patient' || mode === 'edit-patient') {
+    const patient = editingPatientId ? patientById(editingPatientId) : null;
+    document.getElementById('modal-eyebrow').textContent = 'PATIENT DIRECTORY';
+    document.getElementById('modal-title').textContent = patient ? 'Edit patient details' : 'Add a patient';
+    document.getElementById('form-submit').innerHTML = patient ? 'Save changes' : 'Save patient';
+    formFields.innerHTML = field('name', 'Full name', 'text', { full: true, value: patient?.name, placeholder: 'e.g. Alex Morgan' }) +
+      field('phone', 'Phone number', 'tel', { value: patient?.phone, placeholder: '(555) 555-0123' }) +
+      field('email', 'Email address (optional)', 'email', { value: patient?.email, required: false, placeholder: 'alex@email.com' }) +
+      field('dob', 'Date of birth', 'date', { value: patient?.dob }) +
+      field('status', 'Record status', 'select', { options: ['Active', 'Recall due'].map((value) => ({ value, label: value, selected: patient?.status === value })) }) +
+      field('notes', 'Patient notes / preferences', 'textarea', { full: true, required: false, value: patient?.notes, placeholder: 'Preferences or follow-up notes' });
+  } else if (mode === 'inventory-item') {
+    const inventoryItem = data.inventory[Number(recordId)];
+    if (!inventoryItem) {
+      showFormError('This inventory item could not be found.');
+      return;
+    }
+    const level = Math.max(0, Math.min(100, Number(inventoryItem.level) || 0));
+    document.getElementById('modal-eyebrow').textContent = 'PRACTICE OPERATIONS';
+    document.getElementById('modal-title').textContent = 'Stock item details';
+    submitButton.type = 'button';
+    submitButton.dataset.action = 'edit-supply';
+    submitButton.dataset.inventoryEdit = String(recordId);
+    submitButton.textContent = 'Edit item';
+    openInventoryPageButton.hidden = false;
+    openInventoryPageButton.dataset.inventoryOpenPage = String(recordId);
+    formFields.innerHTML = `<div class="inventory-modal-details">
+      <div class="inventory-detail-heading"><span class="inventory-detail-icon" aria-hidden="true">▤</span><div><h3>${safe(inventoryItem.name)}</h3><p>${safe(inventoryItem.category || 'No category or description')}</p></div></div>
+      <div class="inventory-detail-grid"><div><span>Quantity on hand</span><strong>${safe(inventoryItem.quantity)} ${safe(inventoryItem.unit)}</strong></div><div><span>Stock status</span><strong>${inventoryItem.quantity <= inventoryItem.reorderPoint ? 'Low stock' : 'In stock'}</strong></div></div>
+      <div class="inventory-detail-level"><div><span>Stock level</span><strong>${level}% of target</strong></div><div class="table-progress" aria-label="${level}% of target"><span class="${inventoryItem.quantity <= inventoryItem.reorderPoint ? 'low' : ''}" style="width:${level}%"></span></div><small>Reorder point: ${safe(inventoryItem.reorderPoint)} ${safe(inventoryItem.unit)}.</small></div>
+    </div>`;
+  } else if (mode === 'supply' || mode === 'edit-supply') {
+    const inventoryItem = mode === 'edit-supply' ? data.inventory[Number(recordId)] : null;
+    if (mode === 'edit-supply' && !inventoryItem) {
+      showToast('This inventory item could not be found.');
+      return;
+    }
+    document.getElementById('modal-eyebrow').textContent = 'PRACTICE OPERATIONS';
+    document.getElementById('modal-title').textContent = inventoryItem ? 'Edit product' : 'Add a product';
+    submitButton.innerHTML = inventoryItem ? 'Save changes' : 'Save product <span>↗</span>';
+    formFields.innerHTML = field('name', 'Product name', 'text', { full: true, value: inventoryItem?.name, placeholder: 'e.g. Dental floss' }) +
+      field('sku', 'SKU / product code', 'text', { required: false, value: inventoryItem?.sku, placeholder: 'e.g. PPE-1001' }) +
+      field('category', 'Category / description', 'text', { full: true, required: false, value: inventoryItem?.category, placeholder: 'e.g. Hygiene · Pack of 50' }) +
+      field('quantity', 'Quantity on hand', 'number', { min: '0', step: '1', value: inventoryItem?.quantity }) +
+      field('unit', 'Unit', 'text', { value: inventoryItem?.unit, placeholder: 'boxes' }) +
+      field('unitCost', 'Last unit cost ($)', 'number', { required: false, min: '0', step: '0.01', value: inventoryItem?.unitCost ?? '' }) +
+      field('supplierId', 'Preferred supplier', 'select', { required: false, options: [{ value: '', label: 'No preferred supplier', selected: !inventoryItem?.supplierId }, ...data.suppliers.map((supplier) => ({ value: supplier.id, label: supplier.name, selected: supplier.id === inventoryItem?.supplierId }))] }) +
+      field('reorderPoint', 'Reorder when quantity reaches', 'number', { min: '0', step: '1', value: inventoryItem?.reorderPoint ?? 1 }) +
+      field('targetStock', 'Target stock quantity', 'number', { min: '1', step: '1', value: inventoryItem?.targetStock ?? 10 }) +
+      field('location', 'Storage location', 'text', { required: false, value: inventoryItem?.location, placeholder: 'e.g. Sterile storage · Shelf A' }) +
+      field('notes', 'Product notes', 'textarea', { full: true, required: false, value: inventoryItem?.notes, placeholder: 'Storage guidance, preferred brand, or other product notes' }) +
+      (inventoryItem ? field('adjustmentNote', 'Reason for quantity change (if changing stock)', 'text', { full: true, required: false, placeholder: 'Required only when quantity changes' }) : '');
+  } else if (mode === 'supplier' || mode === 'edit-supplier') {
+    const supplier = mode === 'edit-supplier' ? supplierById(recordId) : null;
+    if (mode === 'edit-supplier' && !supplier) return showToast('This supplier could not be found.');
+    document.getElementById('modal-eyebrow').textContent = 'SUPPLIER DIRECTORY';
+    document.getElementById('modal-title').textContent = supplier ? 'Edit supplier' : 'Add a supplier';
+    submitButton.textContent = supplier ? 'Save supplier' : 'Save supplier';
+    formFields.innerHTML = field('name', 'Supplier / company name', 'text', { full: true, value: supplier?.name, placeholder: 'e.g. Dental supply company' }) +
+      field('contact', 'Account representative', 'text', { required: false, value: supplier?.contact, placeholder: 'Contact name' }) +
+      field('phone', 'Phone number', 'tel', { required: false, value: supplier?.phone, placeholder: '(800) 555-0100' }) +
+      field('email', 'Orders / accounts email', 'email', { required: false, value: supplier?.email, placeholder: 'orders@supplier.example' }) +
+      field('accountNumber', 'Clinic account number', 'text', { full: true, required: false, value: supplier?.accountNumber, placeholder: 'Supplier account reference' }) +
+      field('terms', 'Payment terms', 'select', { options: ['Due on receipt', 'Net 7', 'Net 15', 'Net 30', 'Net 45', 'Net 60', 'Other'].map((value) => ({ value, label: value, selected: (supplier?.terms || 'Net 30') === value })) }) +
+      field('address', 'Billing / shipping address', 'text', { full: true, required: false, value: supplier?.address, placeholder: 'Supplier address' }) +
+      field('notes', 'Supplier notes', 'textarea', { full: true, required: false, value: supplier?.notes, placeholder: 'Ordering preferences or account notes' });
+  } else if (mode === 'purchase') {
+    const selectedProduct = data.inventory.find((item) => item.id === recordId);
+    const selectedSupplierId = selectedProduct?.supplierId || (data.suppliers.some((supplier) => supplier.id === recordId) ? recordId : '');
+    document.getElementById('modal-eyebrow').textContent = 'PURCHASES & PAYABLES';
+    document.getElementById('modal-title').textContent = 'Record supplier purchase';
+    submitButton.textContent = 'Save purchase';
+    formFields.innerHTML = field('supplierId', 'Supplier', 'select', {
+      options: [{ value: '', label: 'Choose a supplier', selected: !selectedSupplierId }, ...data.suppliers.map((supplier) => ({ value: supplier.id, label: supplier.name, selected: supplier.id === selectedSupplierId }))]
+    }) +
+      field('productId', 'Product', 'select', {
+        options: [{ value: '', label: 'Choose a product' }, ...data.inventory.map((item) => ({ value: item.id, label: `${item.name} (${item.sku})`, selected: item.id === recordId }))]
+      }) +
+      field('reference', 'Supplier invoice / order number', 'text', { required: false, value: `INV-${Date.now().toString().slice(-6)}`, placeholder: 'Invoice or PO reference' }) +
+      field('purchaseDate', 'Bill / purchase date', 'date', { value: dateKey(today) }) +
+      field('dueDate', 'Payment due date', 'date', { value: addDateDays(dateKey(today), 30) }) +
+      field('quantity', 'Quantity ordered', 'number', { min: '1', step: '1', value: '1' }) +
+      field('receivedQuantity', 'Quantity received now', 'number', { min: '0', step: '1', value: '1' }) +
+      field('unitCost', 'Unit cost ($)', 'number', { min: '0', step: '0.01', value: selectedProduct?.unitCost ?? '' }) +
+      field('tax', 'Tax ($)', 'number', { required: false, min: '0', step: '0.01', value: '0' }) +
+      field('shipping', 'Shipping / other charges ($)', 'number', { required: false, min: '0', step: '0.01', value: '0' }) +
+      field('discount', 'Discount ($)', 'number', { required: false, min: '0', step: '0.01', value: '0' }) +
+      field('lotNumber', 'Lot / batch number', 'text', { required: false, value: '', placeholder: 'Record the supplier lot if available' }) +
+      field('expiryDate', 'Expiry date (if applicable)', 'date', { required: false }) +
+      field('notes', 'Purchase notes', 'textarea', { full: true, required: false, placeholder: 'Delivery details, invoice notes, or discrepancies' }) +
+      '<p class="field-help full">Each entry records one product line; use the same supplier invoice number for other lines on that bill. The line total includes quantity, unit cost, tax, shipping, and discount. Received quantities update stock and its movement history.</p>';
+  } else if (mode === 'supplier-payment') {
+    const purchase = data.purchases.find((item) => item.id === recordId);
+    if (!purchase) return showFormError('This supplier bill could not be found.');
+    document.getElementById('modal-eyebrow').textContent = 'SUPPLIER PAYMENT';
+    document.getElementById('modal-title').textContent = 'Record payment to supplier';
+    submitButton.textContent = 'Save payment';
+    formFields.innerHTML = `<p class="payment-context full">${safe(supplierById(purchase.supplierId)?.name || 'Supplier')} · ${safe(purchase.reference || purchase.id)}<br>Bill total: <strong>${moneyPrecise(purchaseTotal(purchase))}</strong><br>Balance remaining: <strong>${moneyPrecise(purchaseBalance(purchase))}</strong></p>` +
+      field('amount', 'Payment amount ($)', 'number', { min: '0.01', max: purchaseBalance(purchase), step: '0.01', value: purchaseBalance(purchase) }) +
+      field('date', 'Payment date', 'date', { value: dateKey(today) }) +
+      field('method', 'Payment method', 'select', { options: ['Bank transfer', 'Card', 'Check', 'Cash', 'Other'].map((value) => ({ value, label: value })) }) +
+      field('reference', 'Payment reference', 'text', { required: false, placeholder: 'Transaction / check number' }) +
+      field('notes', 'Payment notes', 'textarea', { full: true, required: false, placeholder: 'Optional remittance details' });
+  } else if (mode === 'receive-purchase') {
+    const purchase = data.purchases.find((item) => item.id === recordId);
+    if (!purchase) return showFormError('This purchase record could not be found.');
+    const product = data.inventory.find((item) => item.id === purchase.productId);
+    const remaining = purchase.quantity - purchase.receivedQuantity;
+    document.getElementById('modal-eyebrow').textContent = 'STOCK RECEIPT';
+    document.getElementById('modal-title').textContent = 'Receive supplier delivery';
+    submitButton.textContent = 'Record receipt';
+    formFields.innerHTML = `<p class="payment-context full">${safe(supplierById(purchase.supplierId)?.name || 'Supplier')} · ${safe(purchase.reference || purchase.id)}<br>${safe(product?.name || 'Product')} · ${remaining} ${safe(product?.unit || 'units')} still expected</p>` +
+      field('receivedQuantity', 'Quantity received now', 'number', { min: '1', max: remaining, step: '1', value: remaining }) +
+      field('lotNumber', 'Lot / batch number', 'text', { required: false, value: purchase.lotNumber, placeholder: 'Optional batch reference' }) +
+      field('expiryDate', 'Expiry date (if applicable)', 'date', { required: false, value: purchase.expiryDate }) +
+      field('notes', 'Receipt notes', 'textarea', { full: true, required: false, placeholder: 'Damaged / missing items or delivery notes' });
+  } else if (mode === 'invoice-summary') {
+    const invoice = data.invoices.find((item) => item.id === recordId);
+    if (!invoice) {
+      showToast('This invoice could not be found.');
+      return;
+    }
+    const payments = data.payments.filter((payment) => payment.invoiceId === invoice.id)
+      .sort((a, b) => b.date.localeCompare(a.date)).slice(0, 3);
+    const paymentRows = payments.map((payment) =>
+      `<div><span>${safe(formatDate(payment.date, { month: 'short', day: 'numeric', year: 'numeric' }))} · ${safe(payment.method)}</span><strong>${moneyPrecise(paymentNet(payment))}${paymentNet(payment) === 0 ? ' · reversed' : ''}</strong></div>`
+    ).join('');
+    const balance = invoiceBalance(invoice);
+    document.getElementById('modal-eyebrow').textContent = 'INVOICE SUMMARY';
+    document.getElementById('modal-title').textContent = `Invoice ${invoice.id}`;
+    submitButton.type = 'button';
+    submitButton.dataset.action = 'edit-invoice';
+    submitButton.dataset.invoiceId = invoice.id;
+    submitButton.textContent = 'Edit invoice';
+    formFields.innerHTML = `<section class="billing-invoice-summary">
+      <dl class="billing-summary-grid">
+        <div><dt>Client</dt><dd>${safe(patientById(invoice.patientId)?.name || 'Unknown patient')}</dd></div>
+        <div><dt>Service</dt><dd>${safe(invoice.service)}</dd></div>
+        <div><dt>Invoice date</dt><dd>${safe(formatDate(invoice.date, { month: 'short', day: 'numeric', year: 'numeric' }))}</dd></div>
+        <div><dt>Due date</dt><dd>${safe(formatDate(invoiceDueDate(invoice), { month: 'short', day: 'numeric', year: 'numeric' }))}</dd></div>
+        <div><dt>Charged</dt><dd>${moneyPrecise(invoice.total)}</dd></div>
+        <div><dt>Paid</dt><dd>${moneyPrecise(invoice.paidAmount || 0)}</dd></div>
+        <div><dt>Balance</dt><dd>${moneyPrecise(balance)}</dd></div>
+        <div><dt>Status</dt><dd>${statusBadge(invoiceStatus(invoice))}</dd></div>
+      </dl>
+        <div class="billing-summary-activity"><h3>Invoice items</h3>${invoiceItems(invoice).map((item) => `<div><span>${safe(item.description)} · ${safe(item.quantity)} × ${moneyPrecise(item.unitPrice)}</span><strong>${moneyPrecise(fromCents(Number(item.quantity) * toCents(item.unitPrice)))}</strong></div>`).join('')}</div>
+        <div class="billing-summary-totals"><span>Subtotal <strong>${moneyPrecise(invoice.subtotal ?? sumMoney(invoiceItems(invoice), (item) => Number(item.quantity) * Number(item.unitPrice)))}</strong></span><span>Tax / fees <strong>${moneyPrecise(invoice.tax || 0)}</strong></span><span>Discount <strong>−${moneyPrecise(invoice.discount || 0)}</strong></span><span>Insurance estimate <strong>−${moneyPrecise(invoice.insuranceEstimate || 0)}</strong></span><span>Patient responsibility <strong>${moneyPrecise(invoice.total)}</strong></span></div>
+        <div class="billing-summary-activity"><h3>Recent payments</h3>${paymentRows || '<p class="table-sub">No payments recorded.</p>'}</div>
+        ${invoicePaidFromLedgerCents(invoice.id) !== toCents(invoice.paidAmount || 0) ? '<p class="form-error">Payment ledger and invoice paid total do not match. Reconcile this record before making corrections.</p>' : ''}
+        <div class="modal-inline-actions"><button class="button button-small" type="button" data-print-invoice="${safe(invoice.id)}">Print / save PDF</button><button class="button button-small" type="button" data-open-invoice="${safe(invoice.id)}">Open invoice account</button></div>
+      ${balance > 0 ? `<button class="button button-small" type="button" data-invoice="${safe(invoice.id)}">Record payment</button>` : '<span class="table-sub">Settled in full</span>'}
+    </section>`;
+  } else if (mode === 'invoice' || mode === 'edit-invoice') {
+    const invoice = mode === 'edit-invoice' ? data.invoices.find((item) => item.id === recordId) : null;
+    if (mode === 'edit-invoice' && !invoice) {
+      showToast('This invoice could not be found.');
+      return;
+    }
+    const hasPaymentHistory = invoice && (
+      Number(invoice.paidAmount || 0) > 0 ||
+      data.payments.some((payment) => payment.invoiceId === invoice.id)
+    );
+    const patientId = invoice?.patientId || activePatientId;
+    const patientField = hasPaymentHistory
+      ? `<div class="field full"><label for="field-patientId">Patient</label><input id="field-patientId" type="text" value="${safe(patientById(invoice.patientId)?.name || 'Unknown patient')}" disabled><input type="hidden" name="patientId" value="${safe(invoice.patientId)}"></div><p class="field-help full">The patient cannot be changed after a payment is recorded.</p>`
+      : field('patientId', 'Patient', 'select', {
+        options: [{ value: '', label: 'Choose a patient', selected: !patientId }, ...data.patients.map((patient) => ({ value: patient.id, label: patient.name, selected: patient.id === patientId }))]
+      });
+    document.getElementById('modal-eyebrow').textContent = 'PRACTICE FINANCES';
+    document.getElementById('modal-title').textContent = invoice ? 'Edit invoice' : 'Create an invoice';
+    document.getElementById('form-submit').innerHTML = invoice ? 'Save changes' : 'Save invoice <span>↗</span>';
+    const lineItems = invoiceItems(invoice || { service: '', total: 0 });
+    formFields.innerHTML = patientField +
+      (invoice ? field('date', 'Invoice date', 'date', { value: invoice.date }) : '') +
+      invoiceLineEditorMarkup(lineItems, invoice || {}) +
+      field('dueDate', 'Payment due date', 'date', {
+        value: invoice ? invoiceDueDate(invoice) : addDateDays(dateKey(today), 30),
+        min: invoice ? undefined : dateKey(today)
+      }) +
+      (!invoice ? '<p class="field-help full">Defaults to 30 days after the invoice date. Choose another due date if needed.</p>' : '');
+    updateInvoiceDraftPreview();
+  } else if (mode === 'payment') {
+    const invoice = data.invoices.find((item) => item.id === recordId);
+    if (!invoice) return showFormError('This demo invoice could not be found.');
+    document.getElementById('modal-eyebrow').textContent = 'DEMO PAYMENT';
+    document.getElementById('modal-title').textContent = 'Record a sample payment';
+    document.getElementById('form-submit').innerHTML = 'Record payment';
+    formFields.innerHTML = `<p class="payment-context full">${safe(patientById(invoice.patientId)?.name || 'Patient')} · ${safe(invoice.service)}<br>Due ${safe(formatDate(invoiceDueDate(invoice), { month: 'short', day: 'numeric', year: 'numeric' }))}<br>Balance remaining: <strong>${moneyPrecise(invoiceBalance(invoice))}</strong></p>` +
+      field('amount', 'Payment amount ($)', 'number', { min: '0.01', max: invoiceBalance(invoice), step: '0.01', value: invoiceBalance(invoice) }) +
+      field('date', 'Payment date', 'date', { value: dateKey(today) }) +
+      field('method', 'Payment method (demo)', 'select', { options: ['Card (demo)', 'Cash (demo)', 'Check (demo)', 'Bank transfer (demo)', 'Other (demo)'].map((value) => ({ value, label: value })) }) +
+      field('reference', 'Payment reference (optional)', 'text', { required: false, placeholder: 'Receipt, check, or transaction reference' });
+  } else if (mode === 'reverse-payment') {
+    const payment = data.payments.find((item) => item.id === recordId);
+    if (!payment || paymentNet(payment) <= 0) return showFormError('This payment is unavailable or has already been reversed.');
+    document.getElementById('modal-eyebrow').textContent = 'PAYMENT CORRECTION';
+    document.getElementById('modal-title').textContent = 'Reverse recorded payment';
+    submitButton.textContent = 'Record reversal';
+    formFields.innerHTML = `<p class="payment-context full">This adds an audit entry and does not delete the original payment.<br>Payment: <strong>${moneyPrecise(paymentNet(payment))}</strong> · ${safe(payment.method)} · ${safe(payment.invoiceId)}</p>` +
+      field('reason', 'Reason for reversal (required)', 'textarea', { full: true, rows: 3, placeholder: 'Explain why this payment is being reversed' });
+  } else if (mode === 'billing-followup') {
+    const invoice = data.invoices.find((item) => item.id === recordId);
+    if (!invoice) return showFormError('This invoice could not be found.');
+    document.getElementById('modal-eyebrow').textContent = 'PAYMENT FOLLOW-UP';
+    document.getElementById('modal-title').textContent = `Log follow-up · ${patientById(invoice.patientId)?.name || 'Patient'}`;
+    submitButton.textContent = 'Save follow-up log';
+    formFields.innerHTML = `<p class="payment-context full">${safe(invoice.id)} · ${safe(invoice.service)}<br>Balance: <strong>${moneyPrecise(invoiceBalance(invoice))}</strong> · Due ${safe(formatDate(invoiceDueDate(invoice), { month: 'short', day: 'numeric', year: 'numeric' }))}</p>` +
+      field('channel', 'Contact method', 'select', { options: ['Phone', 'Email (not sent)', 'In person', 'Other'].map((value) => ({ value, label: value })) }) +
+      field('outcome', 'Outcome', 'select', { options: ['Reached patient', 'Left a message', 'Needs another follow-up', 'Payment promised', 'Payment arranged', 'Unable to reach'].map((value) => ({ value, label: value })) }) +
+      field('note', 'Follow-up notes', 'textarea', { full: true, required: false, placeholder: 'Record next action or a promised payment date' });
+  } else if (mode === 'recall') {
+    const patient = patientById(recordId);
+    if (!patient) return showFormError('This patient could not be found.');
+    document.getElementById('modal-eyebrow').textContent = 'RECALL FOLLOW-UP';
+    document.getElementById('modal-title').textContent = `Log contact · ${patient.name}`;
+    document.getElementById('form-submit').innerHTML = 'Save contact log';
+    formFields.innerHTML = field('channel', 'Contact method', 'select', { options: ['Phone', 'Email', 'In person', 'Other'].map((value) => ({ value, label: value })) }) +
+      field('outcome', 'Outcome', 'select', { options: ['Reached patient', 'Left a message', 'Needs another follow-up', 'Appointment booked'].map((value) => ({ value, label: value })) }) +
+      field('note', 'Short note', 'textarea', { full: true, required: false, placeholder: 'Demo contact log only' });
+  } else if (mode === 'history') {
+    const chart = data.patientCharts[activePatientId];
+    document.getElementById('modal-eyebrow').textContent = 'PATIENT CHART';
+    document.getElementById('modal-title').textContent = 'Update patient history';
+    document.getElementById('form-submit').innerHTML = 'Save chart details';
+    formFields.innerHTML = field('medicalHistory', 'Medical conditions / history', 'textarea', { full: true, required: false, value: chart.medicalHistory, placeholder: 'Patient-reported history' }) +
+      field('allergies', 'Allergies / sensitivities', 'textarea', { full: true, required: false, value: chart.allergies, rows: 2 }) +
+      field('medications', 'Current medications (patient-reported)', 'textarea', { full: true, required: false, value: chart.medications, rows: 2 }) +
+      field('emergencyContact', 'Emergency contact', 'text', { full: true, required: false, value: chart.emergencyContact, placeholder: 'Name · phone' });
+  } else if (mode === 'note') {
+    document.getElementById('modal-eyebrow').textContent = 'PATIENT CHART';
+    document.getElementById('modal-title').textContent = 'Add a clinical note';
+    document.getElementById('form-submit').innerHTML = 'Save note';
+    formFields.innerHTML = field('type', 'Note type', 'select', { options: ['Progress note', 'Exam note', 'Consultation', 'Administrative'].map((value) => ({ value, label: value })) }) +
+      field('date', 'Visit date', 'date', { value: dateKey(today) }) +
+      field('author', 'Author', 'select', { options: [PRIMARY_PROVIDER, 'Dr. Marcus Reed', 'Jamie Park, RDH'].map((value) => ({ value, label: value })) }) +
+      field('text', 'Note', 'textarea', { full: true, rows: 5, placeholder: 'Enter demo note text' });
+  } else if (mode === 'imaging') {
+    document.getElementById('modal-eyebrow').textContent = 'PATIENT CHART';
+    document.getElementById('modal-title').textContent = 'Add imaging record';
+    document.getElementById('form-submit').innerHTML = 'Save imaging record';
+    formFields.innerHTML = field('modality', 'Imaging type', 'select', { options: ['Bitewing series', 'Periapical', 'Panoramic', 'Intraoral photo', 'Other'].map((value) => ({ value, label: value })) }) +
+      field('date', 'Capture date', 'date', { value: dateKey(today) }) +
+      field('teeth', 'Tooth / region', 'text', { placeholder: 'e.g. 3–5 or full mouth', required: false }) +
+      field('note', 'Record note', 'textarea', { full: true, rows: 3, required: false, placeholder: 'Optional description' }) +
+      field('files', 'X-rays or scans', 'file', { full: true, required: false, multiple: true, accept: 'image/*,application/pdf,.dcm,.dicom,application/dicom' }) +
+      '<p class="field-help full">Supported: images, PDFs, and DICOM files. Multiple files can be selected. Use fictional demo files only.</p>';
+  } else if (mode === 'prescription' || mode === 'edit-prescription') {
+    const prescription = mode === 'edit-prescription'
+      ? data.prescriptions.find((item) => item.id === recordId)
+      : null;
+    if (mode === 'edit-prescription' && !prescription) return showToast('This prescription record could not be found.');
+    const chartPatient = activePage === 'chart'
+      ? patientById(prescription?.patientId || activePatientId)
+      : null;
+    const patientId = prescription?.patientId || chartPatient?.id || '';
+    const patientField = chartPatient
+      ? `<div class="field full"><label for="prescription-patient-display">Patient</label><input id="prescription-patient-display" type="text" value="${safe(chartPatient.name)}" disabled><input type="hidden" id="field-patientId" name="patientId" value="${safe(chartPatient.id)}"></div>`
+      : field('patientId', 'Patient', 'select', {
+        options: [{ value: '', label: 'Choose a patient', selected: !patientId }, ...data.patients.map((patient) => ({ value: patient.id, label: patient.name, selected: patient.id === patientId }))]
+      });
+    const prescribers = [...new Set([
+      ...(data.staff || []).filter((member) => ['Dentist', 'Practice owner'].includes(member.role)).map((member) => member.name),
+      prescription?.prescriber,
+      PRIMARY_PROVIDER
+    ].filter(Boolean))];
+    document.getElementById('modal-eyebrow').textContent = 'MEDICATION RECORD';
+    document.getElementById('modal-title').textContent = prescription ? 'Edit medication record' : 'New prescription draft';
+    document.getElementById('form-submit').textContent = prescription ? 'Save changes' : 'Save draft';
+    formFields.innerHTML = patientField +
+      '<div class="form-section-title full">Medication details</div>' +
+      field('medication', 'Medication name', 'text', { full: true, value: prescription?.medication, placeholder: 'Enter the clinician-selected medication' }) +
+      field('strength', 'Strength', 'text', { required: false, value: prescription?.strength === 'Not specified' ? '' : prescription?.strength, placeholder: 'Enter as documented by the prescriber' }) +
+      field('dose', 'Dose / amount', 'text', { required: false, value: prescription?.dose, placeholder: 'Clinician-entered details' }) +
+      field('route', 'Route', 'text', { required: false, value: prescription?.route, placeholder: 'As prescribed' }) +
+      field('frequency', 'Frequency / timing', 'text', { required: false, value: prescription?.frequency, placeholder: 'As prescribed' }) +
+      field('duration', 'Duration', 'text', { required: false, value: prescription?.duration, placeholder: 'As prescribed' }) +
+      field('quantity', 'Quantity', 'text', { required: false, value: prescription?.quantity === '—' ? '' : prescription?.quantity, placeholder: 'As prescribed' }) +
+      field('refills', 'Refills', 'text', { required: false, value: prescription?.refills === '—' ? '' : prescription?.refills, placeholder: 'As prescribed' }) +
+      '<div class="form-section-title full">Schedule and destination</div>' +
+      field('date', 'Record date', 'date', { value: prescription?.date || todayValue }) +
+      field('startDate', 'Start date', 'date', { required: false, value: prescription?.startDate || prescription?.date || todayValue }) +
+      field('endDate', 'Review / stop date', 'date', { required: false, value: prescription?.endDate }) +
+      field('prescriber', 'Prescriber', 'select', { options: prescribers.map((value) => ({ value, label: value, selected: value === (prescription?.prescriber || PRIMARY_PROVIDER) })) }) +
+      field('pharmacy', 'Pharmacy (optional)', 'text', { required: false, value: prescription?.pharmacy, placeholder: 'Name only · no transmission' }) +
+      field('indication', 'Reason / procedure / tooth', 'text', { full: true, required: false, value: prescription?.indication, placeholder: 'Optional clinical context entered by the clinician' }) +
+      field('directions', 'Patient directions', 'textarea', { full: true, rows: 3, required: false, value: prescription?.directions, placeholder: 'Enter only clinician-approved instructions' }) +
+      field('notes', 'Record notes', 'textarea', { full: true, rows: 2, required: false, value: prescription?.notes, placeholder: 'Optional documentation note' }) +
+      (prescription ? field('status', 'Record status', 'select', { full: true, options: ['Draft', 'Active', 'Completed', 'Discontinued'].map((value) => ({ value, label: value, selected: (prescription.status || 'Draft') === value })) }) : '') +
+      '<p class="field-help full">Fictional demo documentation only. This app does not check allergies, interactions, doses, or suitability and does not sign, send, or dispense prescriptions.</p>';
+  } else if (mode === 'staff') {
+    document.getElementById('modal-eyebrow').textContent = 'TEAM & ACCESS';
+    document.getElementById('modal-title').textContent = 'Add a team member';
+    document.getElementById('form-submit').innerHTML = 'Save demo team member';
+    formFields.innerHTML = field('name', 'Full name', 'text', { full: true }) +
+      field('email', 'Work email', 'email') +
+      field('role', 'Example role', 'select', { options: ['Dentist', 'Dental hygienist', 'Front desk', 'Practice owner'].map((value) => ({ value, label: value })) });
+  } else if (mode === 'treatment-plan' || mode === 'edit-treatment-plan') {
+    const plan = mode === 'edit-treatment-plan'
+      ? data.treatmentPlans.find((item) => item.id === recordId)
+      : null;
+    if (mode === 'edit-treatment-plan' && !plan) return showFormError('This treatment plan could not be found.');
+    if (plan && plan.stage !== 'Proposed') return showFormError('Only proposed plans can be edited. Add a note to an active or completed plan instead.');
+    document.getElementById('modal-eyebrow').textContent = 'CLINICAL PLANNING';
+    document.getElementById('modal-title').textContent = plan ? 'Edit treatment plan' : 'Create treatment plan';
+    document.getElementById('form-submit').innerHTML = plan ? 'Save plan changes' : 'Save proposed plan';
+    formFields.innerHTML = field('patientId', 'Patient', 'select', {
+      options: [{ value: '', label: 'Choose a patient', selected: !plan && !activePatientId }, ...data.patients.map((patient) => ({ value: patient.id, label: patient.name, selected: patient.id === (plan?.patientId || activePatientId) }))]
+    }) +
+      field('date', 'Proposed visit date', 'date', { value: plan?.date || dateKey(today) }) +
+      field('procedure', 'Proposed care', 'text', { full: true, value: plan?.procedure, placeholder: 'Describe the planned procedure' }) +
+      field('price', 'Estimated fee ($)', 'number', { min: '0', step: '0.01', value: plan?.price }) +
+      field('notes', 'Plan notes (optional)', 'textarea', { full: true, required: false, value: plan?.notes, rows: 3, placeholder: 'Add relevant treatment details' });
+  } else if (mode === 'edit-treatment-notes') {
+    const plan = data.treatmentPlans.find((item) => item.id === recordId);
+    if (!plan) return showFormError('This treatment plan could not be found.');
+    document.getElementById('modal-eyebrow').textContent = 'CLINICAL PLANNING';
+    document.getElementById('modal-title').textContent = 'Edit treatment notes';
+    document.getElementById('form-submit').textContent = 'Save notes';
+    formFields.innerHTML = field('notes', 'Additional notes', 'textarea', { full: true, required: false, value: plan.notes, rows: 5, placeholder: 'Record follow-up details or anything notable from treatment' });
+  } else if (mode === 'complete-treatment-plan') {
+    const plan = data.treatmentPlans.find((item) => item.id === recordId);
+    if (!plan || plan.stage !== 'In progress') return showFormError('Only an in-progress plan can be completed.');
+    document.getElementById('modal-eyebrow').textContent = 'COMPLETE TREATMENT';
+    document.getElementById('modal-title').textContent = 'Complete care and bill patient';
+    document.getElementById('form-submit').textContent = 'Save, invoice and complete';
+    formFields.innerHTML = `<p class="payment-context full">${safe(patientById(plan.patientId)?.name || 'Patient')} · ${safe(plan.procedure)}<br>Procedure charge: <strong>${moneyPrecise(fromCents(toCents(plan.price)))}</strong></p>` +
+      field('paymentAmount', 'Amount paid now ($)', 'number', { min: '0', max: fromCents(toCents(plan.price)), step: '0.01', value: '0' }) +
+      field('dueDate', 'Balance due date', 'date', { value: addDateDays(dateKey(today), 30), min: dateKey(today) }) +
+      field('paymentMethod', 'Payment method (demo)', 'select', { options: ['Card (demo)', 'Cash (demo)', 'Check (demo)'].map((value) => ({ value, label: value })) }) +
+      '<p class="field-help full">The invoice will use the treatment plan fee. Any amount not paid now will remain owed until paid; the balance is due on the date above. A payment reminder appears in the app on the due date and while overdue.</p>' +
+      field('completionNote', 'Completion note (required)', 'textarea', { full: true, rows: 4, placeholder: 'Summarize care completed and any issues or follow-up' });
+  } else if (mode === 'complete-appointment') {
+    const appointment = data.appointments.find((item) => item.id === recordId);
+    if (!appointment || appointment.status !== 'Checked in') return showFormError('Only a checked-in appointment can be completed and billed.');
+    document.getElementById('modal-eyebrow').textContent = 'COMPLETE VISIT & BILLING';
+    document.getElementById('modal-title').textContent = 'Complete visit and record charge';
+    submitButton.textContent = 'Complete visit and save invoice';
+    formFields.innerHTML = `<p class="payment-context full">${safe(patientById(appointment.patientId)?.name || 'Patient')} · ${safe(appointment.procedure)}</p>` +
+      field('charge', 'Final patient charge ($)', 'number', { min: '0', step: '0.01', value: appointment.fee ?? '' }) +
+      field('paymentAmount', 'Amount paid now ($)', 'number', { min: '0', step: '0.01', value: '0' }) +
+      field('dueDate', 'Balance due date', 'date', { value: addDateDays(dateKey(today), 30), min: dateKey(today) }) +
+      field('paymentMethod', 'Payment method (demo)', 'select', { options: ['Card (demo)', 'Cash (demo)', 'Check (demo)', 'Bank transfer (demo)', 'Other (demo)'].map((value) => ({ value, label: value })) }) +
+      '<p class="field-help full">Enter the agreed patient charge. Any payment is recorded now and the remaining balance is invoiced.</p>';
+  } else if (mode === 'postpone-appointment' || mode === 'reschedule-appointment') {
+    const appointment = data.appointments.find((item) => item.id === recordId);
+    if (!appointment) return showFormError('This appointment could not be found.');
+    const rescheduling = mode === 'reschedule-appointment';
+    document.getElementById('modal-eyebrow').textContent = 'SCHEDULE CHANGE';
+    document.getElementById('modal-title').textContent = rescheduling ? 'Reschedule appointment' : 'Postpone appointment';
+    document.getElementById('form-submit').textContent = rescheduling ? 'Save new date' : 'Postpone appointment';
+    formFields.innerHTML = rescheduling
+      ? field('date', 'New date', 'date', { value: appointment.date, min: todayValue }) +
+        field('time', 'New start time', 'time', { value: appointment.time, min: '08:00', max: '17:30' }) +
+        field('reason', 'Reason', 'select', { full: true, options: scheduleReasonOptions() }) +
+        '<p class="field-help full">The previous date and time will be kept in the appointment history. No patient message will be sent in this demo.</p>'
+      : field('reason', 'Reason for postponing', 'select', { full: true, options: scheduleReasonOptions() }) +
+        field('note', 'Optional details', 'textarea', { full: true, required: false, placeholder: 'Add a short note' }) +
+        '<p class="field-help full">The appointment stays on the schedule as postponed until a new date is set. No patient message will be sent in this demo.</p>';
+  } else if (mode === 'edit-appointment') {
+    const appointment = data.appointments.find((item) => item.id === editingAppointmentId);
+    if (!appointment) return showFormError('This appointment could not be found.');
+    document.getElementById('modal-eyebrow').textContent = 'SCHEDULE';
+    document.getElementById('modal-title').textContent = 'Edit appointment';
+    document.getElementById('form-submit').innerHTML = 'Save appointment changes';
+    formFields.innerHTML = appointmentFields(appointment, { editing: true });
+  } else {
+    document.getElementById('modal-eyebrow').textContent = 'SCHEDULE';
+    document.getElementById('modal-title').textContent = 'Book an appointment';
+    document.getElementById('form-submit').innerHTML = 'Save appointment <span>↗</span>';
+    formFields.innerHTML = appointmentFields({
+      date: appointmentDate >= todayValue ? appointmentDate : todayValue,
+      time: '09:00',
+      duration: 30
+    }, { minimumDate: true });
+  }
+  modal.showModal();
+  syncHomeVisitFields();
+  const first = formFields.querySelector('input, select, textarea');
+  if (first) first.focus();
+}
+
+function showFormError(message) {
+  document.getElementById('form-error').textContent = message;
+}
+
+function showToast(message) {
+  const toast = document.getElementById('app-toast');
+  toast.textContent = message;
+  toast.hidden = false;
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => { toast.hidden = true; }, 3500);
+}
+
+document.addEventListener('submit', (event) => {
+  const form = event.target;
+  if (form.id === 'profile-form') {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(form).entries());
+    const nextProfile = {
+      name: String(values.name || '').trim(),
+      email: String(values.email || '').trim(),
+      phone: String(values.phone || '').trim(),
+      photo: profilePhotoDraft === null ? profile.photo : profilePhotoDraft
+    };
+    if (!nextProfile.name) {
+      showToast('Enter your name before saving.');
+      form.elements.name.focus();
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextProfile.email)) {
+      showToast('Enter a valid email address before saving.');
+      form.elements.email.focus();
+      return;
+    }
+    if (!saveProfile(nextProfile)) return;
+    profile = nextProfile;
+    profilePhotoDraft = null;
+    render();
+    showToast('Profile saved in this browser.');
+    return;
+  }
+  if (form.id === 'settings-form') {
+    event.preventDefault();
+    const nextPreferences = {
+      billingReminders: form.elements.billingReminders.checked,
+      appointmentReminders: form.elements.appointmentReminders.checked,
+      weeklySummary: form.elements.weeklySummary.checked
+    };
+    if (!savePreferences(nextPreferences)) return;
+    preferences = nextPreferences;
+    render();
+    showToast('Preferences saved in this browser.');
+  }
+});
+
+document.addEventListener('change', (event) => {
+  const input = event.target;
+  if (input.id !== 'profile-image-input') return;
+  const file = input.files && input.files[0];
+  if (!file) return;
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+    input.value = '';
+    showToast('Choose a JPG, PNG, or WebP image.');
+    return;
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    input.value = '';
+    showToast('Choose an image smaller than 5 MB.');
+    return;
+  }
+  const reader = new FileReader();
+  reader.onerror = () => {
+    console.error('Unable to read the selected profile picture.', reader.error);
+    input.value = '';
+    showToast('The selected picture could not be read.');
+  };
+  reader.onload = () => {
+    const image = new Image();
+    image.onerror = () => {
+      input.value = '';
+      showToast('The selected picture could not be opened.');
+    };
+    image.onload = () => {
+      const canvas = document.createElement('canvas');
+      const size = 320;
+      const crop = Math.min(image.naturalWidth, image.naturalHeight);
+      canvas.width = size;
+      canvas.height = size;
+      const context = canvas.getContext('2d');
+      if (!context || !crop) {
+        input.value = '';
+        showToast('The selected picture could not be processed.');
+        return;
+      }
+      context.drawImage(
+        image,
+        (image.naturalWidth - crop) / 2,
+        (image.naturalHeight - crop) / 2,
+        crop,
+        crop,
+        0,
+        0,
+        size,
+        size
+      );
+      try {
+        profilePhotoDraft = canvas.toDataURL('image/jpeg', 0.82);
+        renderProfileImagePreview();
+        showToast('Picture preview updated. Save your profile to keep it.');
+      } catch (error) {
+        console.error('Unable to prepare the selected profile picture.', error);
+        showToast('The selected picture could not be saved.');
+      }
+      input.value = '';
+    };
+    image.src = typeof reader.result === 'string' ? reader.result : '';
+  };
+  reader.readAsDataURL(file);
+});
+
+document.addEventListener('click', (event) => {
+  const accountToggle = event.target.closest('[data-account-menu-toggle]');
+  if (accountToggle) {
+    const dropdown = document.getElementById('account-dropdown');
+    setAccountDropdownOpen(dropdown.hidden);
+    return;
+  }
+  if (!event.target.closest('.account-menu')) setAccountDropdownOpen(false);
+  if (event.target.closest('#tab-more')) {
+    setSidebarOpen(!document.getElementById('sidebar').classList.contains('open'));
+    return;
+  }
+  const moreToggle = event.target.closest('.more-toggle');
+  if (moreToggle) {
+    event.preventDefault();
+    const menu = moreToggle.parentElement.querySelector('.more-menu');
+    const willOpen = !menu.classList.contains('open');
+    document.querySelectorAll('.more-menu.open').forEach((item) => item.classList.remove('open'));
+    document.querySelectorAll('.more-toggle[aria-expanded="true"]').forEach((item) => item.setAttribute('aria-expanded', 'false'));
+    menu.classList.toggle('open', willOpen);
+    moreToggle.setAttribute('aria-expanded', String(willOpen));
+    return;
+  }
+  if (!event.target.closest('.more-menu')) {
+    document.querySelectorAll('.more-menu.open').forEach((item) => item.classList.remove('open'));
+    document.querySelectorAll('.more-toggle[aria-expanded="true"]').forEach((item) => item.setAttribute('aria-expanded', 'false'));
+  }
+  if (isPhone()) {
+    const row = event.target.closest('.table-wrap tbody tr');
+    if (row && !event.target.closest('button, a, input, select, textarea')) {
+      const alreadyHandled = row.hasAttribute('data-invoice-row') || row.hasAttribute('data-inventory-index');
+      const opener = row.querySelector('[data-open-chart], [data-account-open], [data-open-invoice], .inventory-item-link');
+      if (!alreadyHandled && opener) {
+        opener.click();
+        return;
+      }
+    }
+  }
+  const dayProviderButton = event.target.closest('[data-day-provider]');
+  if (dayProviderButton) {
+    dayProvider = dayProviderButton.dataset.dayProvider;
+    render();
+    return;
+  }
+  const addInvoiceLine = event.target.closest('[data-add-invoice-line]');
+  if (addInvoiceLine && (modalMode === 'invoice' || modalMode === 'edit-invoice')) {
+    const items = collectInvoiceLines();
+    items.push({ description: '', quantity: 1, unitPrice: 0 });
+    resetInvoiceLineEditor(items);
+    return;
+  }
+  const removeInvoiceLine = event.target.closest('[data-remove-invoice-line]');
+  if (removeInvoiceLine && (modalMode === 'invoice' || modalMode === 'edit-invoice')) {
+    const items = collectInvoiceLines();
+    if (items.length > 1) items.splice(Number(removeInvoiceLine.dataset.removeInvoiceLine), 1);
+    resetInvoiceLineEditor(items);
+    return;
+  }
+  const notificationPanel = document.getElementById('billing-notification-panel');
+  const notificationToggle = event.target.closest('[data-billing-notifications]');
+  if (notificationToggle) {
+    notificationPanel.hidden = !notificationPanel.hidden;
+    notificationToggle.setAttribute('aria-expanded', String(!notificationPanel.hidden));
+    return;
+  }
+  const reminderFilterButton = event.target.closest('[data-reminder-filter]');
+  if (reminderFilterButton) {
+    reminderFilter = reminderFilterButton.dataset.reminderFilter;
+    renderBillingNotifications();
+    return;
+  }
+  const billingFollowup = event.target.closest('[data-billing-followup]');
+  if (billingFollowup) {
+    openModal('billing-followup', billingFollowup.dataset.billingFollowup);
+    return;
+  }
+  const notificationInvoice = event.target.closest('[data-billing-notification-invoice]');
+  if (notificationInvoice) {
+    const invoice = data.invoices.find((item) => item.id === notificationInvoice.dataset.billingNotificationInvoice);
+    if (!invoice) {
+      showToast('This invoice could not be found.');
+      return;
+    }
+    activeBillingPatientId = invoice.patientId;
+    activeBillingInvoiceId = invoice.id;
+    billingPatientTab = 'invoices';
+    activePage = 'billing-patient';
+    notificationPanel.hidden = true;
+    document.querySelector('[data-billing-notifications]').setAttribute('aria-expanded', 'false');
+    render();
+    openModal('invoice-summary', invoice.id);
+    return;
+  }
+  if (!event.target.closest('.billing-notification') && !notificationPanel.hidden) {
+    notificationPanel.hidden = true;
+    document.querySelector('[data-billing-notifications]').setAttribute('aria-expanded', 'false');
+  }
+  const imagingFile = event.target.closest('[data-imaging-file]');
+  if (imagingFile) {
+    downloadImagingFile(imagingFile.dataset.imagingFile);
+    return;
+  }
+  const inventoryPageLink = event.target.closest('[data-inventory-open-page]');
+  if (inventoryPageLink) {
+    event.preventDefault();
+    const inventoryIndex = Number(inventoryPageLink.dataset.inventoryOpenPage);
+    if (!Number.isInteger(inventoryIndex) || !data.inventory[inventoryIndex]) {
+      showToast('This inventory item could not be found.');
+      return;
+    }
+    if (modal.open) modal.close();
+    activeInventoryIndex = inventoryIndex;
+    inventoryItemTab = 'overview';
+    activePage = 'inventory-item';
+    render();
+    return;
+  }
+  const invoicePageLink = event.target.closest('[data-invoice-open-page]');
+  if (invoicePageLink) {
+    const invoice = data.invoices.find((item) => item.id === invoicePageLink.dataset.invoiceOpenPage);
+    if (!invoice) {
+      showToast('This invoice could not be found.');
+      return;
+    }
+    if (modal.open) modal.close();
+    activeBillingPatientId = invoice.patientId;
+    activeBillingInvoiceId = invoice.id;
+    billingPatientTab = 'invoices';
+    activePage = 'billing-patient';
+    render();
+    return;
+  }
+  const accountOpen = event.target.closest('[data-account-open]');
+  if (accountOpen) {
+    activeBillingPatientId = accountOpen.dataset.accountOpen;
+    activeBillingInvoiceId = '';
+    billingPatientTab = 'invoices';
+    activePage = 'billing-patient';
+    render();
+    return;
+  }
+  const accountPay = event.target.closest('[data-account-pay]');
+  if (accountPay) {
+    const invoice = data.invoices.find((item) => item.id === accountPay.dataset.accountPay);
+    if (!invoice) return showToast('This invoice could not be found.');
+    paymentReturnPage = 'billing';
+    openModal('payment', invoice.id);
+    return;
+  }
+  const invoiceLink = event.target.closest('[data-open-invoice]');
+  if (invoiceLink) {
+    openModal('invoice-summary', invoiceLink.dataset.openInvoice);
+    return;
+  }
+  const printInvoiceButton = event.target.closest('[data-print-invoice]');
+  if (printInvoiceButton) {
+    const invoice = data.invoices.find((item) => item.id === printInvoiceButton.dataset.printInvoice);
+    if (!invoice) return showToast('This invoice could not be found.');
+    printBillingDocument(invoice);
+    return;
+  }
+  const printReceiptButton = event.target.closest('[data-print-receipt]');
+  if (printReceiptButton) {
+    const payment = data.payments.find((item) => item.id === printReceiptButton.dataset.printReceipt);
+    const invoice = data.invoices.find((item) => item.id === payment?.invoiceId);
+    if (!payment || !invoice) return showToast('This payment receipt could not be found.');
+    printBillingDocument(invoice, payment);
+    return;
+  }
+  const printStatementButton = event.target.closest('[data-print-patient-statement]');
+  if (printStatementButton) {
+    printPatientStatement(printStatementButton.dataset.printPatientStatement);
+    return;
+  }
+  const reversePaymentButton = event.target.closest('[data-reverse-payment]');
+  if (reversePaymentButton) {
+    openModal('reverse-payment', reversePaymentButton.dataset.reversePayment);
+    return;
+  }
+  const invoiceRow = event.target.closest('[data-invoice-row]');
+  if (invoiceRow && !event.target.closest('button, a, input, select, textarea')) {
+    openModal('invoice-summary', invoiceRow.dataset.invoiceRow);
+    return;
+  }
+  const inventoryItem = event.target.closest('[data-inventory-index]');
+  if (inventoryItem) {
+    const inventoryIndex = Number(inventoryItem.dataset.inventoryIndex);
+    if (!Number.isInteger(inventoryIndex) || !data.inventory[inventoryIndex]) {
+      showToast('This inventory item could not be found.');
+      return;
+    }
+    activeInventoryIndex = inventoryIndex;
+    openModal('inventory-item', String(inventoryIndex));
+    return;
+  }
+  const chartLink = event.target.closest('[data-open-chart]');
+  if (chartLink) {
+    activePatientId = chartLink.dataset.openChart;
+    patientChartTab = 'summary';
+    activeTooth = '';
+    activePage = 'chart';
+    render();
+    return;
+  }
+  const chartTab = event.target.closest('[data-chart-tab]');
+  if (chartTab) {
+    patientChartTab = chartTab.dataset.chartTab;
+    activeTooth = '';
+    render();
+    return;
+  }
+  const billingTab = event.target.closest('[data-billing-view]');
+  if (billingTab) {
+    billingView = billingTab.dataset.billingView;
+    render();
+    return;
+  }
+  const billingPatientTabButton = event.target.closest('[data-billing-patient-view]');
+  if (billingPatientTabButton) {
+    billingPatientTab = billingPatientTabButton.dataset.billingPatientView;
+    render();
+    return;
+  }
+  const reportTab = event.target.closest('[data-report-view]');
+  if (reportTab) {
+    reportView = reportTab.dataset.reportView;
+    render();
+    return;
+  }
+  const teamTab = event.target.closest('[data-team-view]');
+  if (teamTab) {
+    teamView = teamTab.dataset.teamView;
+    render();
+    return;
+  }
+  const inventoryTab = event.target.closest('[data-inventory-view]');
+  if (inventoryTab) {
+    inventoryView = inventoryTab.dataset.inventoryView;
+    searchQuery = '';
+    render();
+    return;
+  }
+  const purchaseTab = event.target.closest('[data-purchase-view]');
+  if (purchaseTab) {
+    inventoryPurchaseTab = purchaseTab.dataset.purchaseView;
+    searchQuery = '';
+    render();
+    return;
+  }
+  const itemHistoryTab = event.target.closest('[data-inventory-item-view]');
+  if (itemHistoryTab) {
+    inventoryItemTab = itemHistoryTab.dataset.inventoryItemView;
+    render();
+    return;
+  }
+  const tooth = event.target.closest('[data-tooth]');
+  if (tooth) {
+    activeTooth = tooth.dataset.tooth;
+    render();
+    return;
+  }
+  const appointmentViewButton = event.target.closest('[data-appointment-view]');
+  if (appointmentViewButton) {
+    appointmentView = appointmentViewButton.dataset.appointmentView;
+    render();
+    return;
+  }
+  const calendarDay = event.target.closest('[data-calendar-open-day]');
+  if (calendarDay) {
+    appointmentDate = calendarDay.dataset.calendarOpenDay;
+    activePage = 'overview';
+    render();
+    return;
+  }
+  const calendarToday = event.target.closest('[data-calendar-today]');
+  if (calendarToday) {
+    calendarDate = dateKey(today);
+    render();
+    return;
+  }
+  const calendarShift = event.target.closest('[data-calendar-shift]');
+  if (calendarShift) {
+    const step = Number(calendarShift.dataset.calendarShift);
+    if (appointmentView === 'month') {
+      const date = new Date(`${calendarDate}T12:00:00`);
+      date.setMonth(date.getMonth() + step);
+      calendarDate = dateKey(date);
+    } else {
+      calendarDate = addDays(calendarDate, step * (appointmentView === 'week' ? 7 : 1));
+    }
+    render();
+    return;
+  }
+  const recallContact = event.target.closest('[data-recall-contact]');
+  if (recallContact) {
+    openModal('recall', recallContact.dataset.recallContact);
+    return;
+  }
+  const treatmentTab = event.target.closest('[data-treatment-view]');
+  if (treatmentTab) {
+    treatmentView = treatmentTab.dataset.treatmentView;
+    render();
+    return;
+  }
+  const planStatusButton = event.target.closest('[data-plan-status]');
+  if (planStatusButton) {
+    const plan = data.treatmentPlans.find((item) => item.id === planStatusButton.dataset.planStatus);
+    if (plan?.stage === 'In progress') {
+      openModal('complete-treatment-plan', plan.id);
+      return;
+    }
+    const transitions = { Proposed: 'Accepted', Accepted: 'In progress' };
+    const nextStage = plan && transitions[plan.stage];
+    if (plan && nextStage) {
+      plan.stage = nextStage;
+      treatmentView = 'active';
+      saveData();
+      render();
+    }
+    return;
+  }
+  const editTreatmentPlan = event.target.closest('[data-edit-treatment-plan]');
+  if (editTreatmentPlan) {
+    openModal('edit-treatment-plan', editTreatmentPlan.dataset.editTreatmentPlan);
+    return;
+  }
+  const editTreatmentNotes = event.target.closest('[data-edit-treatment-notes]');
+  if (editTreatmentNotes) {
+    openModal('edit-treatment-notes', editTreatmentNotes.dataset.editTreatmentNotes);
+    return;
+  }
+  const prescriptionViewButton = event.target.closest('[data-prescription-view]');
+  if (prescriptionViewButton) {
+    prescriptionView = prescriptionViewButton.dataset.prescriptionView;
+    render();
+    return;
+  }
+  const editPrescription = event.target.closest('[data-prescription-edit]');
+  if (editPrescription) {
+    openModal('edit-prescription', editPrescription.dataset.prescriptionEdit);
+    return;
+  }
+  const pageButton = event.target.closest('[data-page]');
+  if (pageButton) {
+    event.preventDefault();
+    setAccountDropdownOpen(false);
+    if (pageButton.dataset.page !== 'profile') profilePhotoDraft = null;
+    activePage = pageButton.dataset.page;
+    searchQuery = '';
+    patientFilter = 'All patients';
+    appointmentStatus = 'All statuses';
+    setSidebarOpen(false);
+    render();
+    return;
+  }
+  const editAppointment = event.target.closest('[data-edit-appointment]');
+  if (editAppointment) {
+    openModal('edit-appointment', editAppointment.dataset.editAppointment);
+    return;
+  }
+  const rescheduleAppointment = event.target.closest('[data-reschedule-appointment]');
+  if (rescheduleAppointment) {
+    openModal('reschedule-appointment', rescheduleAppointment.dataset.rescheduleAppointment);
+    return;
+  }
+  const postponeAppointment = event.target.closest('[data-postpone-appointment]');
+  if (postponeAppointment) {
+    openModal('postpone-appointment', postponeAppointment.dataset.postponeAppointment);
+    return;
+  }
+  const appointmentOutcome = event.target.closest('[data-appointment-outcome]');
+  if (appointmentOutcome) {
+    const appointment = data.appointments.find((item) => item.id === appointmentOutcome.dataset.appointmentId);
+    const outcome = appointmentOutcome.dataset.appointmentOutcome;
+    if (appointment && ['Cancelled', 'No-show'].includes(outcome) &&
+      window.confirm(`Mark this appointment as ${outcome.toLowerCase()}?`)) {
+      appointment.status = outcome;
+      saveData();
+      render();
+      showToast(`Appointment marked ${outcome.toLowerCase()}.`);
+    }
+    return;
+  }
+  const action = event.target.closest('[data-action]');
+  if (action) {
+    if (action.dataset.action === 'add-patient') openModal('patient');
+    if (action.dataset.action === 'add-appointment') openModal('appointment');
+    if (action.dataset.action === 'edit-patient') openModal('edit-patient', activePatientId);
+    if (action.dataset.action === 'remove-profile-photo') {
+      profilePhotoDraft = '';
+      renderProfileImagePreview();
+      return;
+    }
+    if (action.dataset.action === 'change-login-email') {
+      showToast('Login email changes need a connected sign-in provider and verification. Nothing was changed.');
+      return;
+    }
+    if (action.dataset.action === 'change-password') {
+      showToast('Password changes need a connected sign-in provider. No password was requested or stored.');
+      return;
+    }
+    if (action.dataset.action === 'edit-invoice') {
+      event.preventDefault();
+      invoiceReturnPage = activePage === 'billing-patient' ? 'billing-patient' : 'billing';
+      if (modal.open) modal.close();
+      openModal('edit-invoice', action.dataset.invoiceId);
+      return;
+    }
+    if (action.dataset.action === 'sign-out') {
+      setAccountDropdownOpen(false);
+      showToast('This demo has no sign-in session to end. Your clinic data remains saved in this browser.');
+      return;
+    }
+    if (action.dataset.action === 'add-supply') openModal('supply');
+    if (action.dataset.action === 'add-supplier') openModal('supplier');
+    if (action.dataset.action === 'edit-supplier') openModal('edit-supplier', action.dataset.supplierId);
+    if (action.dataset.action === 'purchase-stock') openModal('purchase', action.dataset.productId || action.dataset.supplierId || '');
+    if (action.dataset.action === 'pay-purchase') openModal('supplier-payment', action.dataset.purchaseId);
+    if (action.dataset.action === 'receive-purchase') openModal('receive-purchase', action.dataset.purchaseId);
+    if (action.dataset.action === 'edit-supply') {
+      event.preventDefault();
+      const inventoryIndex = action.dataset.inventoryEdit || String(activeInventoryIndex);
+      inventoryEditReturnToModal = modal.open && modalMode === 'inventory-item';
+      if (modal.open) modal.close();
+      openModal('edit-supply', inventoryIndex);
+    }
+    if (action.dataset.action === 'inventory-list') {
+      activePage = 'inventory';
+      inventoryView = 'products';
+      render();
+    }
+    if (action.dataset.action === 'add-invoice') openModal('invoice');
+    if (action.dataset.action === 'edit-history') openModal('history');
+    if (action.dataset.action === 'add-note') openModal('note');
+    if (action.dataset.action === 'record-imaging') openModal('imaging');
+    if (action.dataset.action === 'add-prescription') openModal('prescription');
+    if (action.dataset.action === 'invite-staff') openModal('staff');
+    if (action.dataset.action === 'add-treatment-plan') openModal('treatment-plan');
+    if (action.dataset.action === 'save-tooth-status' && activeTooth && patientById(activePatientId)) {
+      const chart = data.patientCharts[activePatientId];
+      chart.teeth[activeTooth] = document.getElementById('tooth-status').value;
+      saveData();
+      render();
+    }
+    if (action.dataset.action === 'export-billing') downloadCsv('meba-invoices.csv',
+      ['Invoice', 'Patient', 'Date', 'Due date', 'Item', 'Quantity', 'Unit fee', 'Subtotal', 'Tax', 'Discount', 'Insurance estimate', 'Patient responsibility', 'Paid', 'Owed', 'Status'],
+      data.invoices.flatMap((invoice) => invoiceItems(invoice).map((item) => [
+        invoice.id, patientById(invoice.patientId)?.name, invoice.date, invoiceDueDate(invoice),
+        item.description, item.quantity, item.unitPrice, invoice.subtotal || invoice.total,
+        invoice.tax || 0, invoice.discount || 0, invoice.insuranceEstimate || 0,
+        invoice.total, invoice.paidAmount || 0, invoiceBalance(invoice), invoiceStatus(invoice)
+      ])));
+    if (action.dataset.action === 'export-payments') downloadCsv('meba-payments.csv',
+      ['Payment ID', 'Date', 'Invoice', 'Patient', 'Method', 'Reference', 'Amount received', 'Amount reversed', 'Net collected', 'Reversal reason'],
+      data.payments.map((payment) => {
+        const reversals = (data.paymentReversals || []).filter((item) => item.paymentId === payment.id);
+        const invoice = data.invoices.find((item) => item.id === payment.invoiceId);
+        return [
+          payment.id, payment.date, payment.invoiceId, patientById(invoice?.patientId)?.name,
+          payment.method, payment.reference || '', payment.amount,
+          sumMoney(reversals, (item) => item.amount), paymentNet(payment),
+          reversals.map((item) => item.reason).join('; ')
+        ];
+      }));
+    if (action.dataset.action === 'export-inventory') downloadCsv('meba-inventory.csv', ['Item', 'Category', 'Quantity', 'Unit'], data.inventory.map((item) => [item.name, item.category, item.quantity, item.unit]));
+    if (action.dataset.action === 'export-purchases') downloadCsv('meba-supplier-purchases.csv',
+      ['Purchase ID', 'Supplier invoice', 'Supplier', 'Product', 'Bill date', 'Due date', 'Quantity', 'Received', 'Unit cost', 'Total', 'Tax', 'Shipping', 'Discount', 'Paid', 'Owed', 'Status', 'Lot', 'Expiry'],
+      data.purchases.map((purchase) => [
+        purchase.id, purchase.reference, supplierById(purchase.supplierId)?.name,
+        data.inventory.find((item) => item.id === purchase.productId)?.name,
+        purchase.purchaseDate, purchase.dueDate, purchase.quantity, purchase.receivedQuantity,
+        purchase.unitCost, purchaseTotal(purchase), purchase.tax || 0, purchase.shipping || 0,
+        purchase.discount || 0, purchase.paidAmount || 0,
+        purchaseBalance(purchase), purchaseStatus(purchase), purchase.lotNumber, purchase.expiryDate
+      ]));
+    if (action.dataset.action === 'export-supplier-payments') downloadCsv('meba-supplier-payments.csv',
+      ['Date', 'Supplier', 'Supplier invoice', 'Product', 'Method', 'Reference', 'Amount', 'Notes'],
+      data.purchases.flatMap((purchase) => (purchase.payments || []).map((payment) => [
+       payment.date, supplierById(purchase.supplierId)?.name,
+       purchase.reference || purchase.id,
+       data.inventory.find((item) => item.id === purchase.productId)?.name,
+       payment.method, payment.reference, payment.amount, payment.notes
+      ])));
+    if (action.dataset.action === 'export-stock-history') downloadCsv('meba-stock-history.csv',
+      ['Date', 'Product', 'SKU', 'Event', 'Quantity change', 'Balance after', 'Reference', 'Lot', 'Expiry', 'Note'],
+      data.inventoryHistory.map((entry) => {
+        const item = data.inventory.find((product) => product.id === entry.productId);
+        return [entry.date, item?.name, item?.sku, entry.type, entry.quantityDelta, entry.balanceAfter, entry.reference, entry.lotNumber, entry.expiryDate, entry.note];
+      }));
+    if (action.dataset.action === 'export-report') {
+      const report = buildPeriodReport(reportPeriod, reportEndDate);
+      const outstanding = data.invoices.reduce((sum, item) => sum + invoiceBalance(item), 0);
+      const reportRows = [
+        ['Selected period', reportPeriod], ['From', report.start], ['Through', report.end],
+        ['Charges billed', report.billed], ['Payments collected', report.collected],
+        ['Completed visits', report.completedVisits], ['Unique patients seen', report.uniquePatients],
+        ['Current outstanding balance', outstanding],
+        ...report.buckets.flatMap((bucket) => [
+          [`${bucket.label} billed`, bucket.billed], [`${bucket.label} collected`, bucket.collected],
+          [`${bucket.label} completed visits`, bucket.completedVisits], [`${bucket.label} unique patients`, bucket.uniquePatients]
+        ])
+      ];
+      downloadCsv(`meba-${reportPeriod}-report-${reportEndDate}.csv`, ['Metric', 'Value'], reportRows);
+    }
+    return;
+  }
+  const shift = event.target.closest('[data-date-shift]');
+  if (shift) {
+    const date = new Date(`${appointmentDate}T12:00:00`);
+    date.setDate(date.getDate() + Number(shift.dataset.dateShift));
+    appointmentDate = dateKey(date);
+    render();
+    return;
+  }
+  const statusButton = event.target.closest('[data-appointment-status]');
+  if (statusButton) {
+    const appointment = data.appointments.find((item) => item.id === statusButton.dataset.appointmentStatus);
+    if (appointment && !['Completed', 'Cancelled', 'No-show'].includes(appointment.status)) {
+      if (appointment.status === 'Checked in') {
+        if (data.invoices.some((invoice) => invoice.sourceAppointmentId === appointment.id)) {
+          showToast('An invoice already exists for this completed visit.');
+          return;
+        }
+        openModal('complete-appointment', appointment.id);
+        return;
+      }
+      appointment.status = appointment.status === 'Pending' ? 'Confirmed' : appointment.status === 'Confirmed' ? 'Checked in' : appointment.status === 'Checked in' ? 'Completed' : 'Confirmed';
+      if (!saveData()) return;
+      render();
+      showToast(`Appointment marked ${appointment.status.toLowerCase()}.`);
+    }
+    return;
+  }
+  const invoiceButton = event.target.closest('[data-invoice]');
+  if (invoiceButton) {
+    const invoice = data.invoices.find((item) => item.id === invoiceButton.dataset.invoice);
+    if (invoice && invoiceBalance(invoice) > 0) {
+      paymentReturnPage = activePage === 'billing-patient' ? 'billing-patient' : 'billing';
+      if (modal.open) modal.close();
+      openModal('payment', invoice.id);
+    }
+  }
+  const invoiceEditButton = event.target.closest('[data-invoice-edit]');
+  if (invoiceEditButton) {
+    invoiceReturnPage = activePage === 'billing-patient' ? 'billing-patient' : 'billing';
+    if (modal.open) modal.close();
+    openModal('edit-invoice', invoiceEditButton.dataset.invoiceEdit);
+    return;
+  }
+  if (event.target.closest('[data-close-modal]')) modal.close();
+});
+
+document.addEventListener('keydown', (event) => {
+  const invoiceRow = event.target.closest('[data-invoice-row]');
+  if (!invoiceRow || event.target.closest('button, a, input, select, textarea')) return;
+  if (event.key !== 'Enter' && event.key !== ' ') return;
+  event.preventDefault();
+  openModal('invoice-summary', invoiceRow.dataset.invoiceRow);
+});
+
+document.addEventListener('input', (event) => {
+  if (event.target.id === 'page-search') {
+    const cursor = event.target.selectionStart;
+    searchQuery = event.target.value;
+    render();
+    const search = document.getElementById('page-search');
+    search.focus();
+    search.setSelectionRange(cursor, cursor);
+  }
+  if (event.target.id === 'billing-search') {
+    const cursor = event.target.selectionStart;
+    billingSearch = event.target.value;
+    render();
+    const search = document.getElementById('billing-search');
+    search.focus();
+    search.setSelectionRange(cursor, cursor);
+  }
+  if (event.target.id === 'prescription-search') {
+    const cursor = event.target.selectionStart;
+    prescriptionSearch = event.target.value;
+    render();
+    const search = document.getElementById('prescription-search');
+    search.focus();
+    search.setSelectionRange(cursor, cursor);
+  }
+  if (modalMode === 'invoice' || modalMode === 'edit-invoice') {
+    if (event.target.closest('.invoice-line-editor')) updateInvoiceDraftPreview();
+  }
+});
+
+document.addEventListener('change', (event) => {
+  if (event.target.id === 'status-filter') appointmentStatus = event.target.value;
+  if (event.target.id === 'patient-filter') patientFilter = event.target.value;
+  if (event.target.id === 'report-period') reportPeriod = event.target.value;
+  if (event.target.id === 'report-end-date' && event.target.value) reportEndDate = event.target.value;
+  if (event.target.id === 'billing-status-filter') billingStatusFilter = event.target.value;
+  if (event.target.id === 'billing-date-from') billingDateFrom = event.target.value;
+  if (event.target.id === 'billing-date-to') billingDateTo = event.target.value;
+  if (event.target.id === 'billing-sort') billingSort = event.target.value;
+  if (event.target.id === 'status-filter' || event.target.id === 'patient-filter') render();
+  if (event.target.id === 'report-period' || event.target.id === 'report-end-date') render();
+  if (['billing-status-filter', 'billing-date-from', 'billing-date-to', 'billing-sort'].includes(event.target.id)) render();
+  if (event.target.id === 'tooth-status') {
+    const saveButton = document.querySelector('[data-action="save-tooth-status"]');
+    if (saveButton) saveButton.disabled = !activeTooth;
+  }
+});
+
+formFields.addEventListener('change', (event) => {
+  if (['field-visitType', 'field-date', 'field-time'].includes(event.target.id)) syncHomeVisitFields();
+  if (event.target.id === 'field-productId' && modalMode === 'purchase') {
+    const product = data.inventory.find((item) => item.id === event.target.value);
+    if (product) {
+      document.getElementById('field-supplierId').value = product.supplierId || '';
+      document.getElementById('field-unitCost').value = product.unitCost ?? '';
+    }
+  }
+  if (event.target.id === 'field-quantity' && modalMode === 'purchase') {
+    const received = document.getElementById('field-receivedQuantity');
+    const ordered = Number(event.target.value);
+    if (received && Number.isInteger(ordered) && ordered > 0) {
+      received.max = String(ordered);
+      if (received.dataset.userEdited !== 'true' || Number(received.value) > ordered) received.value = String(ordered);
+    }
+  }
+});
+formFields.addEventListener('input', (event) => {
+  if (event.target.id === 'field-receivedQuantity' && modalMode === 'purchase') {
+    event.target.dataset.userEdited = 'true';
+  }
+  if ((modalMode === 'invoice' || modalMode === 'edit-invoice') && event.target.closest('.invoice-line-editor')) {
+    updateInvoiceDraftPreview();
+  }
+});
+
+document.getElementById('entry-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const values = Object.fromEntries(new FormData(event.currentTarget).entries());
+  let storedImagingFileIds = [];
+  const selectedFiles = modalMode === 'imaging'
+    ? Array.from(document.getElementById('field-files').files)
+    : [];
+  if (modalMode === 'patient' || modalMode === 'edit-patient') {
+    const email = values.email.trim().toLowerCase();
+    const exists = email && data.patients.some((patient) =>
+      patient.id !== editingPatientId && patient.email.toLowerCase() === email
+    );
+    if (exists) return showFormError('A patient with this email is already in the directory.');
+    if (editingPatientId) {
+      const patient = patientById(editingPatientId);
+      if (!patient) return showFormError('This patient could not be found.');
+      Object.assign(patient, {
+        name: values.name.trim(), email: values.email.trim(), phone: values.phone.trim(),
+        dob: values.dob, status: values.status, notes: values.notes.trim()
+      });
+    } else {
+      const patientId = `p${Date.now()}`;
+      data.patients.unshift({
+        id: patientId, name: values.name.trim(), email: values.email.trim(),
+        phone: values.phone.trim(), dob: values.dob, lastVisit: '',
+        status: values.status, notes: values.notes.trim()
+      });
+      data.patientCharts[patientId] = {
+        medicalHistory: '', allergies: '', medications: '', emergencyContact: '', teeth: {}
+      };
+    }
+    activePage = editingPatientId ? 'chart' : 'patients';
+  } else if (modalMode === 'history') {
+    const chart = data.patientCharts[activePatientId];
+    chart.medicalHistory = values.medicalHistory.trim();
+    chart.allergies = values.allergies.trim();
+    chart.medications = values.medications.trim();
+    chart.emergencyContact = values.emergencyContact.trim();
+    activePage = 'chart';
+  } else if (modalMode === 'note') {
+    data.clinicalNotes.unshift({
+      id: `n${Date.now()}`, patientId: activePatientId, date: values.date,
+      author: values.author, type: values.type, text: values.text.trim()
+    });
+    activePage = 'chart';
+    patientChartTab = 'notes';
+  } else if (modalMode === 'imaging') {
+    if (selectedFiles.some((file) => !isSupportedImagingFile(file))) {
+      return showFormError('Choose image files, PDFs, or DICOM files only.');
+    }
+    const fileAttachments = selectedFiles.map((file, index) => ({
+      id: `imf-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 8)}`,
+      name: file.name, size: file.size, type: file.type || 'application/octet-stream',
+      lastModified: file.lastModified
+    }));
+    if (selectedFiles.length) {
+      const submitButton = document.getElementById('form-submit');
+      submitButton.disabled = true;
+      try {
+        await storeImagingFiles(selectedFiles.map((file, index) => ({ ...fileAttachments[index], blob: file })));
+        storedImagingFileIds = fileAttachments.map((file) => file.id);
+      } catch (error) {
+        console.error('Unable to store uploaded imaging files in this browser.', error);
+        showFormError('The files could not be stored in this browser. Check available storage and try again.');
+        return;
+      } finally {
+        submitButton.disabled = false;
+      }
+    }
+    data.imaging.unshift({
+      id: `im${Date.now()}`, patientId: activePatientId, date: values.date,
+      modality: values.modality, teeth: values.teeth.trim(),
+      note: values.note.trim() || (fileAttachments.length ? 'Imaging files attached.' : 'Metadata only; no image file attached.'),
+      files: fileAttachments
+    });
+    activePage = 'chart';
+    patientChartTab = 'imaging';
+  } else if (modalMode === 'prescription' || modalMode === 'edit-prescription') {
+    const patientId = String(values.patientId || '');
+    if (!patientById(patientId)) return showFormError('Choose a patient for this medication record.');
+    if (values.endDate && values.startDate && values.endDate < values.startDate) {
+      return showFormError('The review / stop date cannot be before the start date.');
+    }
+    const record = {
+      patientId, date: values.date, medication: values.medication.trim(),
+      strength: values.strength.trim(), dose: values.dose.trim(), route: values.route.trim(),
+      frequency: values.frequency.trim(), duration: values.duration.trim(),
+      quantity: values.quantity.trim(), refills: values.refills.trim(),
+      startDate: values.startDate, endDate: values.endDate, prescriber: values.prescriber,
+      pharmacy: values.pharmacy.trim(), indication: values.indication.trim(),
+      directions: values.directions.trim(), notes: values.notes.trim()
+    };
+    if (modalMode === 'edit-prescription') {
+      const prescription = data.prescriptions.find((item) => item.id === modalRecordId);
+      if (!prescription) return showFormError('This prescription record could not be found.');
+      if (!['Draft', 'Active', 'Completed', 'Discontinued'].includes(values.status)) {
+        return showFormError('Choose a valid record status.');
+      }
+      Object.assign(prescription, record, { status: values.status });
+    } else {
+      data.prescriptions.unshift({ id: `rx${Date.now()}`, ...record, status: 'Draft' });
+    }
+    if (activePage === 'chart') patientChartTab = 'prescriptions';
+    else {
+      activePage = 'prescriptions';
+      prescriptionView = 'all';
+      prescriptionSearch = '';
+    }
+  } else if (modalMode === 'staff') {
+    data.staff.unshift({
+      id: `s${Date.now()}`, name: values.name.trim(), email: values.email.trim(),
+      role: values.role, status: 'Pending'
+    });
+    activePage = 'team';
+  } else if (modalMode === 'treatment-plan' || modalMode === 'edit-treatment-plan') {
+    if (!patientById(values.patientId)) return showFormError('Choose a patient for this proposed treatment plan.');
+    const priceValue = Number(values.price);
+    if (!Number.isFinite(priceValue) || priceValue < 0) return showFormError('Enter an estimated fee of $0 or more.');
+    const price = fromCents(toCents(priceValue));
+    if (modalMode === 'edit-treatment-plan') {
+      const plan = data.treatmentPlans.find((item) => item.id === modalRecordId);
+      if (!plan) return showFormError('This treatment plan could not be found.');
+      if (plan.stage !== 'Proposed') return showFormError('Only proposed plans can be edited. Add a note to an active or completed plan instead.');
+      Object.assign(plan, {
+        patientId: values.patientId, procedure: values.procedure.trim(),
+        date: values.date, price, notes: values.notes.trim()
+      });
+    } else {
+      data.treatmentPlans.unshift({
+        id: `tp${Date.now()}`, patientId: values.patientId,
+        procedure: values.procedure.trim(), stage: 'Proposed', notes: values.notes.trim(),
+        date: values.date, price
+      });
+      treatmentView = 'proposed';
+    }
+    activePage = 'treatments';
+  } else if (modalMode === 'edit-treatment-notes') {
+    const plan = data.treatmentPlans.find((item) => item.id === modalRecordId);
+    if (!plan) return showFormError('This treatment plan could not be found.');
+    plan.notes = values.notes.trim();
+    activePage = 'treatments';
+  } else if (modalMode === 'complete-treatment-plan') {
+    const plan = data.treatmentPlans.find((item) => item.id === modalRecordId);
+    if (!plan || plan.stage !== 'In progress') return showFormError('Only an in-progress plan can be completed.');
+    const completionNote = values.completionNote.trim();
+    if (!completionNote) return showFormError('Enter a completion note before completing this plan.');
+    const chargeCents = toCents(plan.price);
+    const paymentValue = Number(values.paymentAmount);
+    if (!Number.isFinite(paymentValue) || paymentValue < 0) return showFormError('Enter an amount paid of $0 or more.');
+    const paymentCents = toCents(paymentValue);
+    if (paymentCents > chargeCents) return showFormError(`The payment cannot exceed the procedure charge of ${moneyPrecise(fromCents(chargeCents))}.`);
+    if (!values.dueDate || values.dueDate < dateKey(today)) return showFormError('Choose a due date that is today or later.');
+    if (chargeCents > 0 && data.invoices.some((invoice) => invoice.sourceTreatmentPlanId === plan.id)) {
+      return showFormError('An invoice has already been created for this treatment plan.');
+    }
+    if (chargeCents > 0) {
+      const invoiceId = nextInvoiceId();
+      data.invoices.unshift({
+        id: invoiceId, patientId: plan.patientId, date: dateKey(today), dueDate: values.dueDate,
+        service: plan.procedure, total: fromCents(chargeCents),
+        paidAmount: fromCents(paymentCents), status: paymentCents === chargeCents ? 'Paid' : paymentCents > 0 ? 'Partially paid' : 'Due',
+        lineItems: [{ description: plan.procedure, quantity: 1, unitPrice: fromCents(chargeCents) }],
+        tax: 0, discount: 0, insuranceEstimate: 0, sourceTreatmentPlanId: plan.id
+      });
+      if (paymentCents > 0) {
+        data.payments.unshift({
+          id: `pay${Date.now()}`, invoiceId, date: dateKey(today),
+          amount: fromCents(paymentCents), method: values.paymentMethod
+        });
+      }
+      auditBilling('Treatment completed and invoice created', 'Treatment plan', plan.id,
+        `${plan.procedure}; charged ${moneyPrecise(fromCents(chargeCents))}; paid ${moneyPrecise(fromCents(paymentCents))}; balance ${moneyPrecise(fromCents(chargeCents - paymentCents))}.`);
+    } else auditBilling('Treatment completed without charge', 'Treatment plan', plan.id, plan.procedure);
+    const dateLabel = formatDate(dateKey(today), { month: 'short', day: 'numeric', year: 'numeric' });
+    plan.notes = [plan.notes?.trim(), `Completed ${dateLabel}: ${completionNote}`].filter(Boolean).join('\n');
+    plan.stage = 'Completed';
+    treatmentView = 'completed';
+    activePage = chargeCents > 0 ? 'billing' : 'treatments';
+    if (chargeCents > 0) billingView = 'invoices';
+  } else if (modalMode === 'complete-appointment') {
+    const appointment = data.appointments.find((item) => item.id === modalRecordId);
+    if (!appointment || appointment.status !== 'Checked in') return showFormError('Only a checked-in appointment can be completed and billed.');
+    if (data.invoices.some((invoice) => invoice.sourceAppointmentId === appointment.id)) {
+      return showFormError('An invoice already exists for this appointment.');
+    }
+    const chargeValue = Number(values.charge);
+    const paymentValue = Number(values.paymentAmount);
+    if (!Number.isFinite(chargeValue) || chargeValue < 0) return showFormError('Enter the final patient charge of $0 or more.');
+    if (!Number.isFinite(paymentValue) || paymentValue < 0) return showFormError('Enter the amount paid now of $0 or more.');
+    const chargeCents = toCents(chargeValue);
+    const paymentCents = toCents(paymentValue);
+    if (paymentCents > chargeCents) return showFormError(`Payment cannot exceed the final charge of ${moneyPrecise(fromCents(chargeCents))}.`);
+    if (!values.dueDate || values.dueDate < dateKey(today)) return showFormError('Choose a due date that is today or later.');
+    if (chargeCents > 0) {
+      const invoiceId = nextInvoiceId();
+      const charge = fromCents(chargeCents);
+      data.invoices.unshift({
+        id: invoiceId, patientId: appointment.patientId, date: dateKey(today), dueDate: values.dueDate,
+        service: appointment.procedure, total: charge, paidAmount: fromCents(paymentCents),
+        status: paymentCents === chargeCents ? 'Paid' : paymentCents > 0 ? 'Partially paid' : 'Due',
+        lineItems: [{ description: appointment.procedure, quantity: 1, unitPrice: charge }],
+        tax: 0, discount: 0, insuranceEstimate: 0, sourceAppointmentId: appointment.id
+      });
+      if (paymentCents > 0) {
+        data.payments.unshift({
+          id: `pay${Date.now()}`, invoiceId, date: dateKey(today),
+          amount: fromCents(paymentCents), method: values.paymentMethod
+        });
+      }
+      auditBilling('Appointment completed and invoice created', 'Appointment', appointment.id,
+        `${appointment.procedure}; charged ${moneyPrecise(charge)}; paid ${moneyPrecise(fromCents(paymentCents))}; balance ${moneyPrecise(fromCents(chargeCents - paymentCents))}.`);
+    } else {
+      auditBilling('Appointment completed without charge', 'Appointment', appointment.id, appointment.procedure);
+    }
+    appointment.status = 'Completed';
+    appointment.fee = fromCents(chargeCents);
+    activePage = chargeCents > 0 ? 'billing' : 'appointments';
+    if (chargeCents > 0) billingView = 'invoices';
+  } else if (modalMode === 'billing-followup') {
+    const invoice = data.invoices.find((item) => item.id === modalRecordId);
+    if (!invoice) return showFormError('This invoice could not be found.');
+    const note = values.note.trim();
+    data.communications.unshift({
+      id: `billing-contact-${Date.now()}`, invoiceId: invoice.id, patientId: invoice.patientId,
+      date: dateKey(today), channel: values.channel, outcome: values.outcome, note
+    });
+    auditBilling('Patient payment follow-up logged', 'Invoice', invoice.id,
+      `${values.channel}; ${values.outcome}${note ? `; ${note}` : ''}. No message was sent.`);
+    activePage = activePage === 'billing-patient' ? 'billing-patient' : 'billing';
+  } else if (modalMode === 'reverse-payment') {
+    const payment = data.payments.find((item) => item.id === modalRecordId);
+    if (!payment || paymentNet(payment) <= 0) return showFormError('This payment is unavailable or has already been reversed.');
+    const reason = values.reason.trim();
+    if (!reason) return showFormError('Enter a reason for reversing this payment.');
+    const invoice = data.invoices.find((item) => item.id === payment.invoiceId);
+    if (!invoice) return showFormError('The invoice for this payment could not be found.');
+    const amount = paymentNet(payment);
+    if (toCents(invoice.paidAmount || 0) < toCents(amount)) return showFormError('The invoice paid total is inconsistent with this payment. Reconcile the account before reversing it.');
+    data.paymentReversals.unshift({
+      id: `payment-reversal-${Date.now()}`, paymentId: payment.id, date: dateKey(today), amount, reason
+    });
+    invoice.paidAmount = fromCents(toCents(invoice.paidAmount || 0) - toCents(amount));
+    invoice.status = invoiceBalanceCents(invoice) === 0 ? 'Paid' : invoiceStatus(invoice);
+    auditBilling('Payment reversed', 'Payment', payment.id,
+      `${moneyPrecise(amount)} on ${invoice.id}; reason: ${reason}. Original entry retained.`);
+    activePage = 'billing';
+    billingView = 'payments';
+  } else if (modalMode === 'supply' || modalMode === 'edit-supply') {
+    const quantity = Number(values.quantity);
+    const targetStock = Number(values.targetStock);
+    const reorderPoint = Number(values.reorderPoint);
+    const unitCost = values.unitCost === '' ? null : Math.round(Number(values.unitCost) * 100) / 100;
+    if (!values.name.trim()) return showFormError('Enter a product name.');
+    if (!values.unit.trim()) return showFormError('Enter a unit of measure.');
+    if (values.quantity === '' || !Number.isInteger(quantity) || quantity < 0) return showFormError('Enter a whole-number quantity of zero or more.');
+    if (values.targetStock === '' || !Number.isInteger(targetStock) || targetStock < 1) return showFormError('Enter a target stock quantity of at least one.');
+    if (values.reorderPoint === '' || !Number.isInteger(reorderPoint) || reorderPoint < 0 || reorderPoint > targetStock) {
+      return showFormError('The reorder point must be a whole number between zero and the target stock quantity.');
+    }
+    if (unitCost !== null && (!Number.isFinite(unitCost) || unitCost < 0)) return showFormError('Enter a valid unit cost of zero or more.');
+    if (values.supplierId && !supplierById(values.supplierId)) return showFormError('Choose a supplier from the supplier list.');
+    const editingProductId = modalMode === 'edit-supply' ? data.inventory[Number(modalRecordId)]?.id : '';
+    const duplicateSku = values.sku.trim() && data.inventory.some((item) =>
+      item.id !== editingProductId && item.sku?.toLowerCase() === values.sku.trim().toLowerCase()
+    );
+    if (duplicateSku) return showFormError('That SKU is already assigned to another product.');
+    if (modalMode === 'edit-supply') {
+      const inventoryItem = data.inventory[Number(modalRecordId)];
+      if (!inventoryItem) return showFormError('This inventory item could not be found.');
+      const quantityDifference = quantity - inventoryItem.quantity;
+      if (quantityDifference && !values.adjustmentNote.trim()) {
+        return showFormError('Enter a reason for changing the on-hand quantity so the adjustment is recorded in history.');
+      }
+      Object.assign(inventoryItem, {
+        name: values.name.trim(), sku: values.sku.trim(), category: values.category.trim(),
+        unit: values.unit.trim(), targetStock, reorderPoint, unitCost,
+        supplierId: values.supplierId, location: values.location.trim(), notes: values.notes.trim()
+      });
+      if (quantityDifference) inventoryMovement(inventoryItem, 'Manual adjustment', quantityDifference, values.adjustmentNote.trim());
+      else inventoryItem.level = Math.min(100, Math.round(quantity / targetStock * 100));
+    } else {
+      const inventoryItem = {
+        id: `product-${Date.now()}`, name: values.name.trim(), sku: values.sku.trim(),
+        category: values.category.trim(), quantity: 0, unit: values.unit.trim(),
+        targetStock, reorderPoint, unitCost, supplierId: values.supplierId,
+        location: values.location.trim(), notes: values.notes.trim(), level: 0
+      };
+      data.inventory.unshift(inventoryItem);
+      inventoryMovement(inventoryItem, 'Opening balance', quantity, 'Opening quantity entered when product was created.');
+      activeInventoryIndex = 0;
+    }
+    activePage = modalMode === 'edit-supply'
+      ? inventoryEditReturnToModal ? 'inventory' : 'inventory-item'
+      : 'inventory';
+    inventoryView = 'products';
+  } else if (modalMode === 'supplier' || modalMode === 'edit-supplier') {
+    if (!values.name.trim()) return showFormError('Enter the supplier or company name.');
+    let supplier;
+    if (modalMode === 'edit-supplier') {
+      supplier = supplierById(modalRecordId);
+      if (!supplier) return showFormError('This supplier could not be found.');
+      Object.assign(supplier, {
+        name: values.name.trim(), contact: values.contact.trim(), phone: values.phone.trim(),
+        email: values.email.trim(), accountNumber: values.accountNumber.trim(),
+        terms: values.terms, address: values.address.trim(), notes: values.notes.trim()
+      });
+    } else {
+      supplier = {
+        id: `supplier-${Date.now()}`, name: values.name.trim(), contact: values.contact.trim(),
+        phone: values.phone.trim(), email: values.email.trim(), accountNumber: values.accountNumber.trim(),
+        terms: values.terms, address: values.address.trim(), notes: values.notes.trim()
+      };
+      data.suppliers.unshift(supplier);
+    }
+    activePage = 'inventory';
+    inventoryView = 'suppliers';
+  } else if (modalMode === 'purchase') {
+    const product = data.inventory.find((item) => item.id === values.productId);
+    if (!supplierById(values.supplierId)) return showFormError('Choose a supplier for this purchase.');
+    if (!product) return showFormError('Choose a product for this purchase.');
+    const quantity = Number(values.quantity);
+    const receivedQuantity = Number(values.receivedQuantity);
+    const unitCost = Math.round(Number(values.unitCost) * 100) / 100;
+    if (!values.purchaseDate || !values.dueDate) return showFormError('Enter both the bill date and payment due date.');
+    if (!Number.isInteger(quantity) || quantity < 1) return showFormError('Enter a whole-number quantity ordered, greater than zero.');
+    if (!Number.isInteger(receivedQuantity) || receivedQuantity < 0 || receivedQuantity > quantity) {
+      return showFormError('Quantity received must be a whole number between zero and the quantity ordered.');
+    }
+    if (!Number.isFinite(unitCost) || unitCost < 0) return showFormError('Enter a valid unit cost of zero or more.');
+    const tax = Math.round(Number(values.tax || 0) * 100) / 100;
+    const shipping = Math.round(Number(values.shipping || 0) * 100) / 100;
+    const discount = Math.round(Number(values.discount || 0) * 100) / 100;
+    if (![tax, shipping, discount].every((amount) => Number.isFinite(amount) && amount >= 0)) {
+      return showFormError('Tax, shipping, and discount must be valid amounts of zero or more.');
+    }
+    if (discount > quantity * unitCost + tax + shipping) {
+      return showFormError('The discount cannot exceed the purchase subtotal plus tax and shipping.');
+    }
+    const purchase = {
+      id: `PUR-${Date.now()}`, supplierId: values.supplierId, productId: product.id,
+      reference: values.reference.trim(), purchaseDate: values.purchaseDate, dueDate: values.dueDate,
+      quantity, receivedQuantity, unitCost, tax, shipping, discount, paidAmount: 0, payments: [],
+      lotNumber: values.lotNumber.trim(), expiryDate: values.expiryDate, notes: values.notes.trim()
+    };
+    data.purchases.unshift(purchase);
+    if (receivedQuantity > 0) {
+      inventoryMovement(product, 'Purchase receipt', receivedQuantity,
+        values.notes.trim() || `Received against ${purchase.reference || purchase.id}.`, purchase);
+      product.unitCost = unitCost;
+      if (!product.supplierId) product.supplierId = purchase.supplierId;
+    }
+    activePage = 'inventory';
+    inventoryView = 'purchases';
+    inventoryPurchaseTab = 'bills';
+  } else if (modalMode === 'supplier-payment') {
+    const purchase = data.purchases.find((item) => item.id === modalRecordId);
+    const amount = Math.round(Number(values.amount) * 100) / 100;
+    if (!purchase) return showFormError('This supplier bill could not be found.');
+    if (!Number.isFinite(amount) || amount <= 0 || amount > purchaseBalance(purchase)) {
+      return showFormError(`Enter a payment greater than $0 and no more than ${moneyPrecise(purchaseBalance(purchase))}.`);
+    }
+    if (!values.date) return showFormError('Enter the date of the supplier payment.');
+    purchase.paidAmount = Math.round((Number(purchase.paidAmount || 0) + amount) * 100) / 100;
+    purchase.payments = Array.isArray(purchase.payments) ? purchase.payments : [];
+    purchase.payments.unshift({
+      id: `supplier-payment-${Date.now()}`, date: values.date, amount,
+      method: values.method, reference: values.reference.trim(), notes: values.notes.trim()
+    });
+    activePage = 'inventory';
+    inventoryView = 'purchases';
+    inventoryPurchaseTab = 'payments';
+  } else if (modalMode === 'receive-purchase') {
+    const purchase = data.purchases.find((item) => item.id === modalRecordId);
+    if (!purchase) return showFormError('This purchase record could not be found.');
+    const product = data.inventory.find((item) => item.id === purchase.productId);
+    const receivedQuantity = Number(values.receivedQuantity);
+    const remaining = purchase.quantity - purchase.receivedQuantity;
+    if (!product) return showFormError('The product on this purchase could not be found.');
+    if (!Number.isInteger(receivedQuantity) || receivedQuantity < 1 || receivedQuantity > remaining) {
+      return showFormError(`Enter a whole-number receipt between one and ${remaining}.`);
+    }
+    purchase.receivedQuantity += receivedQuantity;
+    if (values.lotNumber.trim()) purchase.lotNumber = values.lotNumber.trim();
+    if (values.expiryDate) purchase.expiryDate = values.expiryDate;
+    inventoryMovement(product, 'Purchase receipt', receivedQuantity,
+      values.notes.trim() || `Received against ${purchase.reference || purchase.id}.`, purchase);
+    product.unitCost = purchase.unitCost;
+    if (!product.supplierId) product.supplierId = purchase.supplierId;
+    activePage = 'inventory';
+    inventoryView = 'purchases';
+    inventoryPurchaseTab = 'bills';
+  } else if (modalMode === 'invoice' || modalMode === 'edit-invoice') {
+    const invoiceToEdit = modalMode === 'edit-invoice'
+      ? data.invoices.find((invoice) => invoice.id === modalRecordId)
+      : null;
+    if (modalMode === 'edit-invoice' && !invoiceToEdit) return showFormError('This invoice could not be found.');
+    if (!patientById(values.patientId)) return showFormError('Choose a patient before saving this invoice.');
+    const lines = Array.from({ length: Number(values.lineCount) }, (_, index) => ({
+      description: values[`lineDescription-${index}`]?.trim() || '',
+      quantity: Number(values[`lineQuantity-${index}`]),
+      unitPrice: Number(values[`lineUnitPrice-${index}`])
+    }));
+    if (!lines.length || lines.some((item) => !item.description || !Number.isInteger(item.quantity) || item.quantity < 1 ||
+      !Number.isFinite(item.unitPrice) || item.unitPrice < 0)) {
+      return showFormError('Each invoice item needs a description, whole-number quantity of at least one, and non-negative unit fee.');
+    }
+    const taxValue = Number(values.tax);
+    const discountValue = Number(values.discount);
+    const insuranceValue = Number(values.insuranceEstimate);
+    if (![taxValue, discountValue, insuranceValue].every((amount) => Number.isFinite(amount) && amount >= 0)) {
+      return showFormError('Tax, discount, and insurance estimate must be valid amounts of $0 or more.');
+    }
+    const totals = calculateInvoiceTotals(lines, taxValue, discountValue, insuranceValue);
+    const total = fromCents(totals.totalCents);
+    if (totals.totalCents <= 0) return showFormError('The patient responsibility must be greater than $0.');
+    const issueDate = invoiceToEdit ? values.date : dateKey(today);
+    if (!issueDate || issueDate > dateKey(today)) return showFormError('Choose an invoice date that is today or earlier.');
+    if (!values.dueDate || values.dueDate < issueDate) {
+      return showFormError('The due date must be on or after the invoice date.');
+    }
+    if (!invoiceToEdit && values.dueDate < dateKey(today)) {
+      return showFormError('Choose a due date that is today or later.');
+    }
+    const service = lines.map((item) => item.description).join(', ');
+    if (invoiceToEdit) {
+      const paidAmount = Number(invoiceToEdit.paidAmount || 0);
+      const hasPaymentHistory = paidAmount > 0 ||
+        data.payments.some((payment) => payment.invoiceId === invoiceToEdit.id);
+      if (toCents(total) < toCents(paidAmount)) {
+        return showFormError(`The invoice total cannot be less than the ${moneyPrecise(paidAmount)} already paid.`);
+      }
+      if (hasPaymentHistory && values.patientId !== invoiceToEdit.patientId) {
+        return showFormError('The patient cannot be changed after a payment is recorded.');
+      }
+      const previousTotal = invoiceToEdit.total;
+      Object.assign(invoiceToEdit, {
+        patientId: values.patientId, date: issueDate, dueDate: values.dueDate,
+        service: lines.map((item) => item.description).join(', '), lineItems: lines,
+        subtotal: fromCents(totals.subtotalCents), tax: fromCents(totals.taxCents),
+        discount: fromCents(totals.discountCents), insuranceEstimate: fromCents(totals.insuranceCents),
+        total
+      });
+      auditBilling('Invoice updated', 'Invoice', invoiceToEdit.id,
+        `Patient responsibility changed from ${moneyPrecise(previousTotal)} to ${moneyPrecise(total)}; due ${values.dueDate}.`);
+      if (invoiceReturnPage === 'billing-patient') {
+        activeBillingPatientId = invoiceToEdit.patientId;
+        activeBillingInvoiceId = invoiceToEdit.id;
+      }
+    } else {
+      data.invoices.unshift({
+        id: nextInvoiceId(), patientId: values.patientId,
+        date: issueDate, dueDate: values.dueDate, service: lines.map((item) => item.description).join(', '),
+        lineItems: lines, subtotal: fromCents(totals.subtotalCents), tax: fromCents(totals.taxCents),
+        discount: fromCents(totals.discountCents), insuranceEstimate: fromCents(totals.insuranceCents),
+        total, paidAmount: 0, status: 'Due'
+      });
+      auditBilling('Invoice created', 'Invoice', data.invoices[0].id,
+        `${data.invoices[0].service}; patient responsibility ${moneyPrecise(total)}; due ${values.dueDate}.`);
+    }
+    activePage = invoiceToEdit ? invoiceReturnPage : 'billing';
+    billingView = 'invoices';
+  } else if (modalMode === 'payment') {
+    const invoice = data.invoices.find((item) => item.id === modalRecordId);
+    const amountValue = Number(values.amount);
+    const amountCents = toCents(amountValue);
+    if (!invoice) return showFormError('This demo invoice could not be found.');
+    if (!Number.isFinite(amountValue) || amountCents <= 0 || amountCents > invoiceBalanceCents(invoice)) {
+      return showFormError(`Enter an amount greater than $0 and no more than ${moneyPrecise(invoiceBalance(invoice))}.`);
+    }
+    if (!values.date || values.date > dateKey(today)) return showFormError('Choose a payment date that is today or earlier.');
+    const amount = fromCents(amountCents);
+    invoice.paidAmount = fromCents(toCents(invoice.paidAmount || 0) + amountCents);
+    invoice.status = invoiceBalanceCents(invoice) === 0 ? 'Paid' : 'Partially paid';
+    data.payments.unshift({
+      id: `pay${Date.now()}`, invoiceId: invoice.id, date: values.date || dateKey(today),
+      amount, method: values.method, reference: values.reference.trim()
+    });
+    auditBilling('Payment recorded', 'Invoice', invoice.id,
+      `${moneyPrecise(amount)} received by ${values.method}${values.reference.trim() ? `; ref ${values.reference.trim()}` : ''}. Balance ${moneyPrecise(invoiceBalance(invoice))}.`);
+    activePage = paymentReturnPage;
+  } else if (modalMode === 'recall') {
+    const patient = patientById(modalRecordId);
+    if (!patient) return showFormError('This patient could not be found.');
+    patient.lastRecallContacted = dateKey(today);
+    data.communications.unshift({
+      id: `contact${Date.now()}`, patientId: patient.id, date: dateKey(today),
+      channel: values.channel, outcome: values.outcome, note: values.note.trim()
+    });
+  } else if (modalMode === 'postpone-appointment') {
+    const appointment = data.appointments.find((item) => item.id === modalRecordId);
+    if (!appointment) return showFormError('This appointment could not be found.');
+    if (['Completed', 'Cancelled', 'No-show', 'Postponed'].includes(appointment.status)) {
+      return showFormError('Only an active appointment can be postponed.');
+    }
+    appointment.history = Array.isArray(appointment.history) ? appointment.history : [];
+    appointment.history.unshift({
+      type: 'Postponed', date: dateKey(today), fromDate: appointment.date, fromTime: appointment.time,
+      reason: values.note.trim() ? `${values.reason} — ${values.note.trim()}` : values.reason,
+      patientNotification: 'Not sent (demo)'
+    });
+    appointment.status = 'Postponed';
+    activePage = 'appointments';
+  } else if (modalMode === 'reschedule-appointment') {
+    const appointment = data.appointments.find((item) => item.id === modalRecordId);
+    if (!appointment) return showFormError('This appointment could not be found.');
+    const startTime = appointmentTimeMinutes(values.time);
+    if (startTime < 8 * 60 || startTime + Number(appointment.duration) > 18 * 60) {
+      return showFormError('Choose a time between 8:00 AM and 6:00 PM that fits the full appointment.');
+    }
+    const candidate = { ...appointment, date: values.date, time: values.time };
+    if (appointmentHasConflict(candidate, appointment.id)) {
+      return showFormError('This provider has another appointment too close to that time. Home visits need a 30-minute travel buffer.');
+    }
+    appointment.history = Array.isArray(appointment.history) ? appointment.history : [];
+    appointment.history.unshift({
+      type: 'Rescheduled', date: dateKey(today), fromDate: appointment.date, fromTime: appointment.time,
+      toDate: values.date, toTime: values.time, reason: values.reason,
+      patientNotification: 'Not sent (demo)'
+    });
+    appointment.date = values.date;
+    appointment.time = values.time;
+    if (['Postponed', 'Cancelled', 'No-show'].includes(appointment.status)) appointment.status = 'Confirmed';
+    activePage = 'appointments';
+  } else if (modalMode === 'appointment' || modalMode === 'edit-appointment') {
+    if (!patientById(values.patientId)) return showFormError('Choose a patient before booking this appointment.');
+    if (values.visitType === 'Home visit' && !values.address.trim()) {
+      return showFormError('Enter an address for the home visit.');
+    }
+    const startTime = appointmentTimeMinutes(values.time);
+    const duration = Number(values.duration);
+    if (startTime < 8 * 60 || startTime + duration > 18 * 60) {
+      return showFormError('Choose a time between 8:00 AM and 6:00 PM that fits the full appointment.');
+    }
+    const candidate = {
+      date: values.date, time: values.time, duration, provider: values.provider,
+      visitType: values.visitType
+    };
+    if (appointmentHasConflict(candidate, editingAppointmentId)) {
+      return showFormError('This provider has another appointment too close to that time. Home visits need a 30-minute travel buffer.');
+    }
+    if (editingAppointmentId) {
+      const appointment = data.appointments.find((item) => item.id === editingAppointmentId);
+      if (!appointment) return showFormError('This appointment could not be found.');
+      const scheduleChanged = appointment.date !== values.date || appointment.time !== values.time;
+      if (scheduleChanged && !values.scheduleReason) {
+        return showFormError('Choose a reason for changing the appointment date or time.');
+      }
+      if (scheduleChanged) {
+        appointment.history = Array.isArray(appointment.history) ? appointment.history : [];
+        appointment.history.unshift({
+          type: 'Rescheduled', date: dateKey(today), fromDate: appointment.date, fromTime: appointment.time,
+          toDate: values.date, toTime: values.time, reason: values.scheduleReason,
+          patientNotification: 'Not sent (demo)'
+        });
+      }
+      Object.assign(appointment, {
+        patientId: values.patientId, date: values.date, time: values.time,
+        procedure: values.procedure.trim(), provider: values.provider, duration,
+        visitType: values.visitType, address: values.visitType === 'Home visit' ? values.address.trim() : '',
+        accessNotes: values.visitType === 'Home visit' ? values.accessNotes.trim() : ''
+      });
+      if (['Cancelled', 'No-show'].includes(appointment.status) || (appointment.status === 'Postponed' && scheduleChanged)) {
+        appointment.status = 'Confirmed';
+      }
+    } else {
+      data.appointments.push({
+        id: `a${Date.now()}`, patientId: values.patientId, date: values.date, time: values.time,
+        procedure: values.procedure.trim(), provider: values.provider, status: 'Confirmed', duration,
+        visitType: values.visitType, address: values.visitType === 'Home visit' ? values.address.trim() : '',
+        accessNotes: values.visitType === 'Home visit' ? values.accessNotes.trim() : '', history: []
+      });
+    }
+    activePage = 'appointments';
+  } else {
+    return showFormError('This form action is not available.');
+  }
+  const returnToInventoryModal = modalMode === 'edit-supply' && inventoryEditReturnToModal;
+  if (!saveData()) {
+    if (storedImagingFileIds.length) {
+      const fileIds = new Set(storedImagingFileIds);
+      const failedRecordIndex = data.imaging.findIndex((image) =>
+        image.files?.some((file) => fileIds.has(file.id))
+      );
+      if (failedRecordIndex !== -1) data.imaging.splice(failedRecordIndex, 1);
+      try {
+        await deleteImagingFiles(storedImagingFileIds);
+      } catch (error) {
+        console.error('Unable to clean up imaging files after the record failed to save.', error);
+        showFormError('The imaging record could not be saved, and some uploaded files may remain in browser storage.');
+      }
+    }
+    return;
+  }
+  modal.close();
+  if (modalMode !== 'edit-supply') searchQuery = '';
+  render();
+  if (returnToInventoryModal) openModal('inventory-item', String(activeInventoryIndex));
+  showToast(modalMode === 'reschedule-appointment' || modalMode === 'postpone-appointment'
+    ? 'Schedule updated. No patient message was sent (demo).'
+    : 'Saved in this browser.');
+});
+
+function setSidebarOpen(open) {
+  const sidebar = document.getElementById('sidebar');
+  const drawer = isDrawerNav();
+  const next = Boolean(open && drawer);
+  sidebar.classList.toggle('open', next);
+  const backdrop = document.getElementById('sidebar-backdrop');
+  if (backdrop) backdrop.hidden = !next;
+  document.body.classList.toggle('nav-open', next);
+  if (drawer) sidebar.toggleAttribute('inert', !next);
+  else sidebar.removeAttribute('inert');
+  document.getElementById('mobile-menu')?.setAttribute('aria-expanded', String(next));
+  document.getElementById('tab-more')?.setAttribute('aria-expanded', String(next && isPhone()));
+}
+
+function setAccountDropdownOpen(open) {
+  const toggle = document.querySelector('[data-account-menu-toggle]');
+  const dropdown = document.getElementById('account-dropdown');
+  if (!toggle || !dropdown) return;
+  const next = Boolean(open);
+  dropdown.hidden = !next;
+  toggle.setAttribute('aria-expanded', String(next));
+  toggle.setAttribute('aria-label', next ? 'Close account menu' : 'Open account menu');
+}
+
+document.getElementById('mobile-menu').addEventListener('click', () => {
+  setSidebarOpen(!document.getElementById('sidebar').classList.contains('open'));
+});
+document.getElementById('sidebar-backdrop').addEventListener('click', () => setSidebarOpen(false));
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  const dropdown = document.getElementById('account-dropdown');
+  if (dropdown && !dropdown.hidden) {
+    setAccountDropdownOpen(false);
+    document.querySelector('[data-account-menu-toggle]')?.focus();
+  }
+  if (document.body.classList.contains('nav-open')) setSidebarOpen(false);
+});
+
+const OPTIONAL_HEADERS = new Set([
+  'CONTACT', 'PHONE', 'DATE OF BIRTH', 'LAST VISIT', 'PROVIDER', 'CATEGORY', 'PREFERRED SUPPLIER',
+  'LAST UNIT COST', 'TERMS', 'PRODUCTS', 'ISSUED', 'DUE DATE', 'CHARGED', 'PAID', 'TOTAL CHARGED',
+  'TOTAL PAID', 'NEXT DUE', 'BILL DATE', 'RECEIVED', 'BILL TOTAL', 'METHOD', 'METHOD / NOTE',
+  'REFERENCE', 'LOT / EXPIRY', 'NOTES', 'LOT', 'EXAMPLE ACCESS', 'SERVICE', 'NEXT VISIT',
+  'ESTIMATE', 'SUPPLIER', 'EVENT', 'RECORD'
+]);
+const KEEP_HEADER = /STATUS|STAGE|OWED|ON HAND|AMOUNT|ACTION|CHART|BALANCE/;
+const WRAP_HEADER = new Set(['NOTES', 'DETAILS', 'PROCEDURE', 'PATIENT & SERVICE', 'EXAMPLE ACCESS', 'METHOD / NOTE', 'RECORD', 'SERVICE']);
+
+function primaryAction(buttons) {
+  return buttons.find((button) => button.hasAttribute('data-appointment-status') || button.hasAttribute('data-plan-status') || button.hasAttribute('data-invoice') || button.hasAttribute('data-account-pay') || button.dataset.action === 'pay-purchase')
+    || buttons.find((button) => button.dataset.action === 'receive-purchase' || button.hasAttribute('data-open-chart') || button.hasAttribute('data-account-open') || button.hasAttribute('data-inventory-open-page') || button.hasAttribute('data-invoice-open-page'))
+    || buttons[0];
+}
+
+function compactActions(group, phone) {
+  const buttons = [...group.querySelectorAll(':scope > button')];
+  if (!buttons.length) return;
+  const primary = primaryAction(buttons);
+  primary.classList.add('action-primary');
+  if (!phone || buttons.length <= 2) return;
+  const menu = document.createElement('div');
+  menu.className = 'more-menu';
+  buttons.filter((button) => button !== primary).forEach((button) => menu.appendChild(button));
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'table-action more-toggle';
+  toggle.textContent = 'More';
+  toggle.setAttribute('aria-expanded', 'false');
+  toggle.setAttribute('aria-haspopup', 'true');
+  group.append(toggle, menu);
+}
+
+function enhanceTable(table, phone) {
+  const heads = [...table.querySelectorAll('thead th')];
+  const labels = heads.map((th) => th.textContent.replace(/\s+/g, ' ').trim().toUpperCase());
+  const rows = [...table.querySelectorAll('tbody tr')];
+  labels.forEach((label, index) => {
+    const optional = label === 'OPEN' || (index > 0 && index < labels.length - 1 && !KEEP_HEADER.test(label) && OPTIONAL_HEADERS.has(label));
+    if (optional) heads[index].classList.add('col-optional');
+    if (WRAP_HEADER.has(label)) heads[index].classList.add('col-wrap');
+    rows.forEach((row) => {
+      const cell = row.children[index];
+      if (!cell || cell.tagName !== 'TD') return;
+      if (cell.hasAttribute('colspan') || cell.classList.contains('table-empty')) {
+        cell.classList.add('card-empty');
+        return;
+      }
+      cell.dataset.label = label.charAt(0) + label.slice(1).toLowerCase();
+      if (optional) cell.classList.add('col-optional');
+      if (WRAP_HEADER.has(label)) cell.classList.add('col-wrap');
+      if (index === 0) cell.classList.add('card-identity');
+      if (/STATUS|STAGE/.test(label)) cell.classList.add('card-status');
+      if (/ACTION|CHART|OPEN/.test(label)) cell.classList.add('card-actions');
+    });
+  });
+  rows.forEach((row) => {
+    row.querySelectorAll('td.card-actions').forEach((cell) => {
+      let group = cell.querySelector('.table-actions');
+      const loose = [...cell.children].filter((node) => node.tagName === 'BUTTON');
+      if (!group && loose.length) {
+        group = document.createElement('div');
+        group.className = 'table-actions';
+        loose.forEach((button) => group.appendChild(button));
+        cell.appendChild(group);
+      }
+      if (group) compactActions(group, phone);
+      else {
+        const button = cell.querySelector('button');
+        if (button) button.classList.add('action-primary');
+      }
+    });
+  });
+}
+
+function enhanceFilters(bar) {
+  if (bar.dataset.filtersReady === '1') return;
+  const search = bar.querySelector('.search-box');
+  const controls = [...bar.children].filter((el) => el !== search);
+  const hasField = controls.some((el) => el.matches('select, label, input') || el.querySelector('select, input'));
+  if (!hasField) return;
+  bar.dataset.filtersReady = '1';
+  const wrap = document.createElement('div');
+  wrap.className = `toolbar-filters${filtersOpen ? ' open' : ''}`;
+  controls.forEach((el) => wrap.appendChild(el));
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'button button-small filter-toggle';
+  toggle.setAttribute('aria-expanded', String(filtersOpen));
+  toggle.textContent = filtersOpen ? 'Hide filters' : 'Filters';
+  toggle.addEventListener('click', () => {
+    filtersOpen = wrap.classList.toggle('open');
+    toggle.setAttribute('aria-expanded', String(filtersOpen));
+    toggle.textContent = filtersOpen ? 'Hide filters' : 'Filters';
+  });
+  bar.append(toggle, wrap);
+}
+
+function polishResponsive() {
+  const phone = isPhone();
+  document.querySelectorAll('.table-wrap table').forEach((table) => enhanceTable(table, phone));
+  document.querySelectorAll('.toolbar').forEach(enhanceFilters);
+  document.querySelectorAll('.table-wrap').forEach((wrap) => {
+    wrap.classList.toggle('can-scroll', wrap.scrollWidth > wrap.clientWidth + 12);
+  });
+}
+
+let resizeTimer = 0;
+window.addEventListener('resize', () => {
+  window.clearTimeout(resizeTimer);
+  resizeTimer = window.setTimeout(() => {
+    const mode = layoutMode();
+    const prev = document.body.dataset.layout;
+    document.body.dataset.layout = mode;
+    if (mode === 'desktop' || !document.getElementById('sidebar')?.classList.contains('open')) setSidebarOpen(false);
+    if (prev !== mode && (prev === 'phone' || mode === 'phone')) render();
+    else polishResponsive();
+  }, 150);
+});
+document.body.dataset.layout = layoutMode();
+if (isDrawerNav()) document.getElementById('sidebar')?.setAttribute('inert', '');
+
+modal.addEventListener('click', (event) => {
+  if (event.target === modal) modal.close();
+});
+
+function downloadCsv(filename, headers, rows) {
+  const csv = [headers, ...rows].map((row) => row.map((value) => `"${String(value ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+data = loadData();
+profile = loadProfile();
+preferences = loadPreferences();
+render();
+window.setInterval(() => {
+  const currentDate = dateKey(new Date());
+  if (currentDate !== dateKey(today)) {
+    today = new Date();
+    render();
+  }
+}, 60000);

@@ -1,0 +1,16 @@
+@import "tailwindcss";
+@import "./clinic.css";
+@import "./ios.css";
+@import "./responsive.css";
+
+@layer base {
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+}
