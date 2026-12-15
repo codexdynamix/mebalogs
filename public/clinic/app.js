@@ -194,6 +194,13 @@ function loadData() {
           payments: Array.isArray(parsed.payments) ? parsed.payments : seedPayments,
           paymentReversals: Array.isArray(parsed.paymentReversals) ? parsed.paymentReversals : [],
           billingAudit: Array.isArray(parsed.billingAudit) ? parsed.billingAudit : [],
+          accountingExpenses: normalizeAccountingExpenses(Array.isArray(parsed.accountingExpenses) ? parsed.accountingExpenses : createSeedAccountingExpenses()),
+          accountingGoals: Array.isArray(parsed.accountingGoals) ? parsed.accountingGoals : createSeedAccountingGoals(),
+          accountingGoalEntries: normalizeAccountingGoalEntries(Array.isArray(parsed.accountingGoalEntries) ? parsed.accountingGoalEntries : createSeedAccountingGoalEntries()),
+          accountingBudgets: { ...DEFAULT_EXPENSE_BUDGETS, ...(parsed.accountingBudgets && typeof parsed.accountingBudgets === 'object' ? parsed.accountingBudgets : {}) },
+          accountingSettings: { ...DEFAULT_ACCOUNTING_SETTINGS, ...(parsed.accountingSettings && typeof parsed.accountingSettings === 'object' ? parsed.accountingSettings : {}) },
+          accountingAudit: Array.isArray(parsed.accountingAudit) ? parsed.accountingAudit : createSeedAccountingAudit(),
+          accountingOperatorId: typeof parsed.accountingOperatorId === 'string' && parsed.accountingOperatorId ? parsed.accountingOperatorId : 's1',
           communications: Array.isArray(parsed.communications) ? parsed.communications : [],
           treatmentPlans: Array.isArray(parsed.treatmentPlans) ? parsed.treatmentPlans.map((plan) => {
             const cleanedPlan = { ...plan };
@@ -213,7 +220,15 @@ function loadData() {
     inventoryHistory: createOpeningInventoryHistory(normalizeInventory(seedInventory)),
     patientCharts: seedPatientCharts, clinicalNotes: seedClinicalNotes,
     imaging: seedImaging, prescriptions: seedPrescriptions, staff: seedStaff,
-    payments: seedPayments, paymentReversals: [], billingAudit: [], communications: [],
+    payments: seedPayments, paymentReversals: [], billingAudit: [],
+    accountingExpenses: normalizeAccountingExpenses(createSeedAccountingExpenses()),
+    accountingGoals: createSeedAccountingGoals(),
+    accountingGoalEntries: normalizeAccountingGoalEntries(createSeedAccountingGoalEntries()),
+    accountingBudgets: { ...DEFAULT_EXPENSE_BUDGETS },
+    accountingSettings: { ...DEFAULT_ACCOUNTING_SETTINGS },
+    accountingAudit: createSeedAccountingAudit(),
+    accountingOperatorId: 's1',
+    communications: [],
     treatmentPlans: seedTreatmentPlans
   };
 }
@@ -304,6 +319,19 @@ let activeBillingPatientId = '';
 let activeBillingInvoiceId = '';
 let invoiceReturnPage = 'billing';
 let paymentReturnPage = 'billing';
+let accountingView = 'overview';
+let accountingMonth = dateKey(today).slice(0, 7);
+let accountingExpenseCategory = 'All categories';
+let accountingExpenseStatus = 'All statuses';
+let accountingSearch = '';
+let accountingLedgerType = 'All activity';
+let accountingGoalFilterId = '';
+let accountingInspectRow = '';
+let accountingCalcExtraIncome = 0;
+let accountingCalcExtraExpense = 0;
+let accountingCalcExtraGoal = 0;
+let accountingSyncStatus = 'local';
+let accountingSyncLabel = 'Local & database ready';
 let teamView = 'directory';
 let treatmentView = 'proposed';
 let reportPeriod = 'month';
@@ -316,10 +344,18 @@ let editingPatientId = '';
 let editingAppointmentId = '';
 let modalRecordId = '';
 let toastTimer;
+let receiptPreviewUrls = [];
 
-function saveData() {
+function clearReceiptPreviewUrls() {
+  while (receiptPreviewUrls.length) {
+    URL.revokeObjectURL(receiptPreviewUrls.pop());
+  }
+}
+
+function saveData(syncScope = '') {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    if (syncScope) void syncAccountingToServer(syncScope);
     return true;
   } catch (error) {
     console.error('Unable to save clinic demo data in this browser.', error);
@@ -554,12 +590,15 @@ function overviewPage() {
   const openBalance = sumMoney(data.invoices, invoiceBalance);
   const unpaidInvoices = data.invoices.filter((invoice) => invoiceBalance(invoice) > 0).length;
   const recallPatients = data.patients.filter((patient) => patient.status === 'Recall due').slice(0, 4);
+  const currentMonth = dateKey(today).slice(0, 7);
+  const accSummary = computeAccountingSummary(currentMonth);
+  const overdueBills = getOverdueExpenses();
   return `${pageHeading('DAILY APPOINTMENT BOOK', 'Today', safe(formatDate(appointmentDate, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })), '<button class="button" data-action="add-patient">＋ Add patient</button><button class="button button-primary" data-action="add-appointment">＋ Book appointment</button>')}
     <div class="metrics-grid">
       <article class="metric-card"><div class="metric-top">Scheduled visits<span class="metric-icon green">▦</span></div><div class="metric-value">${confirmed}</div><div class="metric-foot">${todayAppointments.filter((item) => item.status === 'Pending').length} awaiting confirmation</div></article>
       <article class="metric-card"><div class="metric-top">Checked in<span class="metric-icon blue">♙</span></div><div class="metric-value">${checkedIn}</div><div class="metric-foot">Ready for the care team</div></article>
       <article class="metric-card"><div class="metric-top">Open patient balance<span class="metric-icon yellow">＄</span></div><div class="metric-value">${money(openBalance)}</div><div class="metric-foot">${unpaidInvoices} invoices with a balance</div></article>
-      <article class="metric-card"><div class="metric-top">Recall due<span class="metric-icon pink">↻</span></div><div class="metric-value">${recallCount}</div><div class="metric-foot">Patients to contact</div></article>
+      <article class="metric-card"><div class="metric-top">Net surplus (${safe(formatMonthLabel(currentMonth))})<span class="metric-icon pink">▤</span></div><div class="metric-value">${accSummary.netAfterGoals >= 0 ? '+' : '−'}${money(Math.abs(accSummary.netAfterGoals))}</div><div class="metric-foot"><button type="button" class="text-link" data-page="accounting">${overdueBills.length ? `${overdueBills.length} overdue bill${overdueBills.length === 1 ? '' : 's'} →` : `${recallCount} recalls due · Accounting →`}</button></div></article>
     </div>
     <div class="dashboard-grid calendar-dashboard">
       <section class="panel">
@@ -1184,22 +1223,23 @@ function inventoryItemPage() {
 
 function teamPage() {
   const permissions = {
-    'Practice owner': 'All areas (demo)',
-    Dentist: 'Schedule, charts, clinical notes',
-    'Dental hygienist': 'Schedule, assigned charts',
-    'Front desk': 'Appointments, demographics, billing'
+    'Practice owner': 'Full access: clinic, billing, budgets, balances & approvals',
+    Dentist: 'Schedule, charts, clinical notes · Accounting read-only',
+    'Dental hygienist': 'Schedule, assigned charts · Accounting read-only',
+    'Front desk': 'Appointments, billing, operational expenses & goal payments'
   };
-  const rows = data.staff.map((member) => `<tr><td><span class="table-primary">${safe(member.name)}</span><div class="table-sub">${safe(member.email)}</div></td><td>${safe(member.role)}</td><td>${safe(permissions[member.role] || 'Custom demo role')}</td><td>${statusBadge(member.status)}</td></tr>`).join('');
+  const currentOp = activeOperator();
+  const rows = data.staff.map((member) => `<tr><td><span class="table-primary">${safe(member.name)}</span><div class="table-sub">${safe(member.email)}</div></td><td>${safe(member.role)}</td><td>${safe(permissions[member.role] || 'Custom role')}</td><td>${member.id === currentOp.id ? statusBadge('Active') : `<button type="button" class="button button-small" data-switch-operator="${safe(member.id)}">Use account</button>`}</td></tr>`).join('');
   const teamTabs = `<div class="chart-tabs team-tabs" role="tablist" aria-label="Team and access views">
     <button role="tab" class="chart-tab ${teamView === 'directory' ? 'active' : ''}" aria-selected="${teamView === 'directory'}" data-team-view="directory">Team directory</button>
     <button role="tab" class="chart-tab ${teamView === 'roles' ? 'active' : ''}" aria-selected="${teamView === 'roles'}" data-team-view="roles">Role overview</button>
   </div>`;
   const teamContent = teamView === 'directory'
-    ? `<div class="table-wrap"><table><thead><tr><th>TEAM MEMBER</th><th>ROLE</th><th>EXAMPLE ACCESS</th><th>STATUS</th></tr></thead><tbody>${rows}</tbody></table></div>`
-    : `<section class="panel access-panel"><div class="panel-header"><div><h2>Role overview</h2><p>Example permissions for a typical clinic team</p></div></div><div class="role-grid"><article><strong>Practice owner</strong><span>Practice-wide settings, team, reports, and records.</span></article><article><strong>Clinical providers</strong><span>Appointments and assigned patient chart documentation.</span></article><article><strong>Front desk</strong><span>Scheduling, patient contact details, and billing workflows.</span></article></div></section>`;
-  return `${pageHeading('PRACTICE ADMINISTRATION', 'Team & access', 'Staff directory and example role boundaries.', '<button class="button button-primary" data-action="invite-staff">＋ Add team member</button>')}
+    ? `<div class="table-wrap"><table><thead><tr><th>TEAM MEMBER</th><th>ROLE</th><th>ACCESS BOUNDARIES</th><th>ACTIVE OPERATOR</th></tr></thead><tbody>${rows}</tbody></table></div>`
+    : `<section class="panel access-panel"><div class="panel-header"><div><h2>Role overview</h2><p>Enforced access levels for Accounting &amp; clinic workflows</p></div></div><div class="role-grid"><article><strong>Practice owner</strong><span>Full financial controls: expenses, category budgets, starting balances, tax/commission rates, and goal deletions.</span></article><article><strong>Front desk</strong><span>Scheduling, patient billing, operational expenses, recurring bills, and goal contributions.</span></article><article><strong>Clinical providers</strong><span>Appointments and assigned patient chart documentation (read-only view of Accounting).</span></article></div></section>`;
+  return `${pageHeading('PRACTICE ADMINISTRATION', 'Team & access', 'Staff directory, active operator switcher, and enforced accounting permissions.', '<button class="button button-primary" data-action="invite-staff">＋ Add team member</button>')}
     ${teamTabs}${teamContent}
-    <p class="demo-warning">Role labels are illustrative only. This demo has no accounts, sign-in, or permission enforcement.</p>`;
+    <p class="demo-warning">Switch the active operator above (or in the topbar account menu) to test role permissions and named audit attribution.</p>`;
 }
 
 function buildReportBuckets(period, endDate) {
@@ -1381,6 +1421,1130 @@ function reportsPage() {
     <p class="demo-warning">Reports use fictional browser records. Billed charges are not the same as cash received. Patient volume counts completed visits and distinct patients; this prototype is not a bookkeeping or tax system.</p>`;
 }
 
+const EXPENSE_CATEGORIES = [
+  'Rent',
+  'Bills & utilities',
+  'Transport',
+  'Food & cleaning',
+  'Renovations',
+  'Employee salaries',
+  'Supplies & lab',
+  'Other operational'
+];
+
+const GOAL_TYPES = [
+  'Savings',
+  'Loan payment',
+  'Insurance',
+  'Tax reserve',
+  'Renovation fund',
+  'Other goal'
+];
+
+const DEFAULT_EXPENSE_BUDGETS = {
+  Rent: 2500,
+  'Bills & utilities': 420,
+  Transport: 200,
+  'Food & cleaning': 320,
+  Renovations: 750,
+  'Employee salaries': 4300,
+  'Supplies & lab': 350,
+  'Other operational': 200
+};
+
+const DEFAULT_ACCOUNTING_SETTINGS = {
+  openingCash: 1200,
+  openingBank: 8400,
+  taxReserveRate: 15,
+  commissionRate: 18
+};
+
+function normalizeAccountingExpenses(list) {
+  return (list || []).map((item) => ({
+    ...item,
+    dueDate: item.dueDate || item.date || dateKey(today),
+    receipts: Array.isArray(item.receipts) ? item.receipts : []
+  }));
+}
+
+function normalizeAccountingGoalEntries(list) {
+  return (list || []).map((entry) => ({
+    ...entry,
+    entryType: entry.entryType === 'withdrawal' ? 'withdrawal' : 'contribution'
+  }));
+}
+
+function activeOperator() {
+  const staffList = Array.isArray(data?.staff) && data.staff.length ? data.staff : seedStaff;
+  return staffList.find((member) => member.id === data?.accountingOperatorId) || staffList[0];
+}
+
+function canWriteAccounting() {
+  return ['Practice owner', 'Front desk'].includes(activeOperator().role);
+}
+
+function isPracticeOwner() {
+  return activeOperator().role === 'Practice owner';
+}
+
+function isCashMethod(method) {
+  return String(method || '').trim().toLowerCase() === 'cash';
+}
+
+async function syncAccountingFromServer() {
+  try {
+    const res = await fetch('/api/accounting');
+    if (!res.ok) return;
+    const payload = await res.json();
+    if (!payload.ok) return;
+    if (payload.state) {
+      data.accountingExpenses = normalizeAccountingExpenses(payload.state.accountingExpenses || data.accountingExpenses);
+      data.accountingGoals = Array.isArray(payload.state.accountingGoals) ? payload.state.accountingGoals : data.accountingGoals;
+      data.accountingGoalEntries = normalizeAccountingGoalEntries(payload.state.accountingGoalEntries || data.accountingGoalEntries);
+      data.accountingBudgets = { ...DEFAULT_EXPENSE_BUDGETS, ...(payload.state.accountingBudgets || {}) };
+      data.accountingSettings = { ...DEFAULT_ACCOUNTING_SETTINGS, ...(payload.state.accountingSettings || {}) };
+      data.accountingAudit = Array.isArray(payload.state.accountingAudit) ? payload.state.accountingAudit : data.accountingAudit;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      accountingSyncStatus = 'synced';
+      accountingSyncLabel = `Synced · ${payload.updatedBy || 'Practice DB'}`;
+      if (activePage === 'accounting' || activePage === 'overview') render();
+    } else if (canWriteAccounting()) {
+      await syncAccountingToServer('bootstrap');
+    }
+  } catch {
+    accountingSyncStatus = 'local';
+    accountingSyncLabel = 'Local storage mode';
+  }
+}
+
+async function syncAccountingToServer(scope = 'general') {
+  const operator = activeOperator();
+  accountingSyncStatus = 'syncing';
+  accountingSyncLabel = 'Syncing to DB…';
+  try {
+    const res = await fetch('/api/accounting', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        scope,
+        actorName: operator.name,
+        actorRole: operator.role,
+        state: {
+          accountingExpenses: data.accountingExpenses || [],
+          accountingGoals: data.accountingGoals || [],
+          accountingGoalEntries: data.accountingGoalEntries || [],
+          accountingBudgets: data.accountingBudgets || { ...DEFAULT_EXPENSE_BUDGETS },
+          accountingSettings: data.accountingSettings || { ...DEFAULT_ACCOUNTING_SETTINGS },
+          accountingAudit: data.accountingAudit || []
+        }
+      })
+    });
+    const payload = await res.json();
+    if (!res.ok || !payload.ok) {
+      accountingSyncStatus = 'error';
+      accountingSyncLabel = payload.error || 'DB sync error';
+      showToast(payload.error || 'Could not sync accounting change to the database.');
+    } else {
+      accountingSyncStatus = 'synced';
+      accountingSyncLabel = `Synced · ${operator.name}`;
+    }
+  } catch {
+    accountingSyncStatus = 'local';
+    accountingSyncLabel = 'Saved locally (offline)';
+  }
+  if (activePage === 'accounting') {
+    const badge = document.getElementById('accounting-sync-pill');
+    if (badge) {
+      badge.className = `accounting-sync-pill ${accountingSyncStatus}`;
+      badge.textContent = accountingSyncLabel;
+    }
+  }
+}
+
+function monthKeyOf(dateStr) {
+  return typeof dateStr === 'string' && dateStr.length >= 7 ? dateStr.slice(0, 7) : dateKey(today).slice(0, 7);
+}
+
+function formatMonthLabel(monthKey, style = 'short') {
+  if (!monthKey || monthKey === 'all') return 'All months';
+  const [year, month] = monthKey.split('-').map(Number);
+  if (!year || !month) return monthKey;
+  return new Intl.DateTimeFormat(undefined, { month: style, year: 'numeric' }).format(new Date(year, month - 1, 15, 12));
+}
+
+function shiftMonthKey(monthKey, delta) {
+  const [year, month] = monthKey.split('-').map(Number);
+  const d = new Date(year, month - 1 + delta, 15, 12);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function monthDate(monthsAgo, preferredDay = 1) {
+  const base = new Date(today.getFullYear(), today.getMonth() - monthsAgo, 1, 12);
+  const maxDay = new Date(base.getFullYear(), base.getMonth() + 1, 0, 12).getDate();
+  const cappedDay = monthsAgo === 0 ? Math.min(preferredDay, today.getDate()) : Math.min(preferredDay, maxDay);
+  return dateKey(new Date(base.getFullYear(), base.getMonth(), Math.max(1, cappedDay), 12));
+}
+
+function createSeedAccountingExpenses() {
+  return [
+    { id: 'exp-1', title: 'Clinic space lease', category: 'Rent', vendor: 'Bayview Medical Properties', date: monthDate(0, 1), dueDate: monthDate(0, 1), amount: 2450, status: 'Paid', method: 'Bank transfer', recurring: 'Monthly', notes: 'Monthly suite rent', receipts: [] },
+    { id: 'exp-2', title: 'Staff payroll — clinical & front desk', category: 'Employee salaries', vendor: 'Meba Dental Payroll', date: monthDate(0, 5), dueDate: monthDate(0, 5), amount: 4200, status: 'Paid', method: 'Bank transfer', recurring: 'Monthly', notes: 'Bi-monthly salaries and hygiene coverage', receipts: [] },
+    { id: 'exp-3', title: 'Electricity, water & clinic internet', category: 'Bills & utilities', vendor: 'Metro Utilities & Fiber', date: monthDate(0, 8), dueDate: monthDate(0, 8), amount: 385, status: 'Paid', method: 'Auto-debit', recurring: 'Monthly', notes: 'Power, water, autoclave line & fiber', receipts: [] },
+    { id: 'exp-4', title: 'Sterile laundry & operatory cleaning', category: 'Food & cleaning', vendor: 'PureCare Clinic Services', date: monthDate(0, 10), dueDate: monthDate(0, 10), amount: 290, status: 'Paid', method: 'Card', recurring: 'Monthly', notes: 'Sanitation supplies & staff breakroom coffee/lunch', receipts: [] },
+    { id: 'exp-5', title: 'Home visit mileage & courier delivery', category: 'Transport', vendor: 'CityMed Courier & Fuel', date: monthDate(0, 12), dueDate: monthDate(0, 12), amount: 145, status: 'Paid', method: 'Cash', recurring: 'One-time', notes: 'Lab case pickups & mobile visit transit', receipts: [] },
+    { id: 'exp-6', title: 'Reception desk cabinetry refresh', category: 'Renovations', vendor: 'Harbor Millwork', date: monthDate(0, 14), dueDate: addDateDays(dateKey(today), -1), amount: 650, status: 'Pending', method: 'Bank transfer', recurring: 'One-time', notes: 'Scheduled final fixture payment', receipts: [] },
+    { id: 'exp-7', title: 'Clinic space lease', category: 'Rent', vendor: 'Bayview Medical Properties', date: monthDate(1, 1), dueDate: monthDate(1, 1), amount: 2450, status: 'Paid', method: 'Bank transfer', recurring: 'Monthly', notes: 'Monthly suite rent', receipts: [] },
+    { id: 'exp-8', title: 'Staff payroll — clinical & front desk', category: 'Employee salaries', vendor: 'Meba Dental Payroll', date: monthDate(1, 5), dueDate: monthDate(1, 5), amount: 4100, status: 'Paid', method: 'Bank transfer', recurring: 'Monthly', notes: 'Monthly payroll', receipts: [] },
+    { id: 'exp-9', title: 'Electricity, water & clinic internet', category: 'Bills & utilities', vendor: 'Metro Utilities & Fiber', date: monthDate(1, 9), dueDate: monthDate(1, 9), amount: 362, status: 'Paid', method: 'Auto-debit', recurring: 'Monthly', notes: 'Monthly utility bill', receipts: [] },
+    { id: 'exp-10', title: 'Operatory deep clean & breakroom stock', category: 'Food & cleaning', vendor: 'PureCare Clinic Services', date: monthDate(1, 14), dueDate: monthDate(1, 14), amount: 265, status: 'Paid', method: 'Card', recurring: 'Monthly', notes: 'Cleaning crew and staff pantry', receipts: [] },
+    { id: 'exp-11', title: 'Lab transport & staff parking', category: 'Transport', vendor: 'Metro Transit & Courier', date: monthDate(1, 18), dueDate: monthDate(1, 18), amount: 120, status: 'Paid', method: 'Cash', recurring: 'One-time', notes: 'Monthly courier & transit passes', receipts: [] },
+    { id: 'exp-12', title: 'Clinic space lease', category: 'Rent', vendor: 'Bayview Medical Properties', date: monthDate(2, 1), dueDate: monthDate(2, 1), amount: 2450, status: 'Paid', method: 'Bank transfer', recurring: 'Monthly', notes: 'Monthly suite rent', receipts: [] },
+    { id: 'exp-13', title: 'Staff payroll — clinical & front desk', category: 'Employee salaries', vendor: 'Meba Dental Payroll', date: monthDate(2, 5), dueDate: monthDate(2, 5), amount: 4050, status: 'Paid', method: 'Bank transfer', recurring: 'Monthly', notes: 'Monthly payroll', receipts: [] },
+    { id: 'exp-14', title: 'Waiting room lighting upgrade', category: 'Renovations', vendor: 'BrightSpace Contractors', date: monthDate(2, 16), dueDate: monthDate(2, 16), amount: 890, status: 'Paid', method: 'Check', recurring: 'One-time', notes: 'LED acoustic ceiling fixtures', receipts: [] }
+  ];
+}
+
+function createSeedAccountingGoals() {
+  return [
+    { id: 'goal-loan', name: 'Dental Chair & Imaging Equipment Loan', type: 'Loan payment', targetAmount: 18000, openingAmount: 6400, monthlyTarget: 950, interestRate: 6.5, dueDate: addDateDays(dateKey(today), 365), status: 'Active', notes: 'Fixed equipment financing payoff target' },
+    { id: 'goal-insurance', name: 'Annual Practice & Malpractice Insurance', type: 'Insurance', targetAmount: 4800, openingAmount: 1600, monthlyTarget: 400, interestRate: 0, dueDate: addDateDays(dateKey(today), 210), status: 'Active', notes: 'Reserve fund for annual renewal' },
+    { id: 'goal-savings', name: 'Clinic Emergency & Expansion Savings', type: 'Savings', targetAmount: 15000, openingAmount: 4800, monthlyTarget: 850, interestRate: 0, dueDate: addDateDays(dateKey(today), 300), status: 'Active', notes: '3-month operating reserve & new operatory fund' }
+  ];
+}
+
+function createSeedAccountingGoalEntries() {
+  return [
+    { id: 'ge-1', goalId: 'goal-loan', entryType: 'contribution', date: monthDate(0, 6), amount: 950, principalAmount: 887.42, interestAmount: 62.58, method: 'Bank transfer', note: 'Monthly loan installment', actorName: 'Dr. Mebalarisha H Paswet', actorRole: 'Practice owner' },
+    { id: 'ge-2', goalId: 'goal-insurance', entryType: 'contribution', date: monthDate(0, 7), amount: 400, method: 'Bank transfer', note: 'Monthly insurance reserve transfer', actorName: 'Dr. Mebalarisha H Paswet', actorRole: 'Practice owner' },
+    { id: 'ge-3', goalId: 'goal-savings', entryType: 'contribution', date: monthDate(0, 9), amount: 850, method: 'Bank transfer', note: 'Monthly savings allocation', actorName: 'Dr. Mebalarisha H Paswet', actorRole: 'Practice owner' },
+    { id: 'ge-4', goalId: 'goal-loan', entryType: 'contribution', date: monthDate(1, 6), amount: 950, principalAmount: 882.61, interestAmount: 67.39, method: 'Bank transfer', note: 'Monthly loan installment', actorName: 'Dr. Mebalarisha H Paswet', actorRole: 'Practice owner' },
+    { id: 'ge-5', goalId: 'goal-insurance', entryType: 'contribution', date: monthDate(1, 7), amount: 400, method: 'Bank transfer', note: 'Monthly insurance reserve transfer', actorName: 'Dr. Mebalarisha H Paswet', actorRole: 'Practice owner' },
+    { id: 'ge-6', goalId: 'goal-savings', entryType: 'contribution', date: monthDate(1, 9), amount: 850, method: 'Bank transfer', note: 'Monthly savings allocation', actorName: 'Dr. Mebalarisha H Paswet', actorRole: 'Practice owner' },
+    { id: 'ge-7', goalId: 'goal-loan', entryType: 'contribution', date: monthDate(2, 6), amount: 950, principalAmount: 877.83, interestAmount: 72.17, method: 'Bank transfer', note: 'Monthly loan installment', actorName: 'Dr. Mebalarisha H Paswet', actorRole: 'Practice owner' },
+    { id: 'ge-8', goalId: 'goal-savings', entryType: 'contribution', date: monthDate(2, 9), amount: 700, method: 'Bank transfer', note: 'Monthly savings allocation', actorName: 'Dr. Mebalarisha H Paswet', actorRole: 'Practice owner' }
+  ];
+}
+
+function createSeedAccountingAudit() {
+  return [
+    { id: 'acc-audit-1', date: monthDate(0, 1), action: 'Expense recorded', recordType: 'Expense', recordId: 'exp-1', details: 'Clinic space lease · Rent · $2,450.00 (Paid)', actorName: 'Dr. Mebalarisha H Paswet', actorRole: 'Practice owner' },
+    { id: 'acc-audit-2', date: monthDate(0, 6), action: 'Goal payment recorded', recordType: 'Goal', recordId: 'goal-loan', details: 'Dental Chair & Imaging Equipment Loan · $950.00 ($887.42 principal + $62.58 interest)', actorName: 'Dr. Mebalarisha H Paswet', actorRole: 'Practice owner' },
+    { id: 'acc-audit-3', date: monthDate(0, 9), action: 'Goal contribution recorded', recordType: 'Goal', recordId: 'goal-savings', details: 'Clinic Emergency & Expansion Savings · $850.00 toward $15,000.00 target', actorName: 'Dr. Mebalarisha H Paswet', actorRole: 'Practice owner' }
+  ];
+}
+
+function auditAccounting(action, recordType, recordId, details, dateStr = dateKey(today)) {
+  const operator = activeOperator();
+  data.accountingAudit = Array.isArray(data.accountingAudit) ? data.accountingAudit : [];
+  data.accountingAudit.unshift({
+    id: `acc-audit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    date: dateStr,
+    action,
+    recordType,
+    recordId,
+    details,
+    actorName: operator.name,
+    actorRole: operator.role
+  });
+}
+
+function goalEntryProgressCents(goal, entry) {
+  const sign = entry.entryType === 'withdrawal' ? -1 : 1;
+  if (sign > 0 && goal.type === 'Loan payment' && entry.principalAmount !== undefined) {
+    return toCents(entry.principalAmount);
+  }
+  return sign * toCents(entry.amount);
+}
+
+function goalContributedCents(goal) {
+  const entries = (data.accountingGoalEntries || []).filter((entry) => entry.goalId === goal.id);
+  const entrySum = entries.reduce((sum, entry) => sum + goalEntryProgressCents(goal, entry), 0);
+  return Math.max(0, toCents(goal.openingAmount || 0) + entrySum);
+}
+
+function goalContributed(goal) {
+  return fromCents(goalContributedCents(goal));
+}
+
+function goalRemaining(goal) {
+  return fromCents(Math.max(0, toCents(goal.targetAmount) - goalContributedCents(goal)));
+}
+
+function goalInterestPaid(goal) {
+  const entries = (data.accountingGoalEntries || []).filter((entry) => entry.goalId === goal.id && entry.entryType !== 'withdrawal');
+  return fromCents(entries.reduce((sum, entry) => sum + toCents(entry.interestAmount || 0), 0));
+}
+
+function goalPercent(goal) {
+  const target = toCents(goal.targetAmount);
+  if (target <= 0) return 0;
+  return Math.min(100, Math.round(goalContributedCents(goal) / target * 100));
+}
+
+function goalStatusLabel(goal) {
+  if (goalContributedCents(goal) >= toCents(goal.targetAmount)) return 'Target reached';
+  return goal.status || 'Active';
+}
+
+function getOverdueExpenses() {
+  const todayStr = dateKey(today);
+  return (data.accountingExpenses || []).filter((exp) => exp.status !== 'Paid' && exp.dueDate && exp.dueDate < todayStr);
+}
+
+function getUpcomingExpenses() {
+  const todayStr = dateKey(today);
+  const weekAhead = addDateDays(todayStr, 7);
+  return (data.accountingExpenses || []).filter((exp) => exp.status !== 'Paid' && exp.dueDate && exp.dueDate >= todayStr && exp.dueDate <= weekAhead);
+}
+
+function availableAccountingMonths() {
+  const months = new Set([dateKey(today).slice(0, 7)]);
+  (data.invoices || []).forEach((item) => months.add(monthKeyOf(item.date)));
+  (data.payments || []).forEach((item) => months.add(monthKeyOf(item.date)));
+  (data.paymentReversals || []).forEach((item) => months.add(monthKeyOf(item.date)));
+  (data.accountingExpenses || []).forEach((item) => months.add(monthKeyOf(item.date)));
+  (data.accountingGoalEntries || []).forEach((item) => months.add(monthKeyOf(item.date)));
+  (data.purchases || []).forEach((purchase) => {
+    (purchase.payments || []).forEach((payment) => months.add(monthKeyOf(payment.date)));
+  });
+  return [...months].filter(Boolean).sort((a, b) => b.localeCompare(a));
+}
+
+function matchesAccountingMonth(dateStr, monthFilter) {
+  if (!monthFilter || monthFilter === 'all') return true;
+  return monthKeyOf(dateStr) === monthFilter;
+}
+
+function upToAccountingMonth(dateStr, monthFilter) {
+  if (!monthFilter || monthFilter === 'all') return true;
+  return monthKeyOf(dateStr) <= monthFilter;
+}
+
+function computeChannelCashFlow(filterFn) {
+  const payments = (data.payments || []).filter((p) => filterFn(p.date));
+  const reversals = (data.paymentReversals || []).filter((r) => filterFn(r.date));
+  const expenses = (data.accountingExpenses || []).filter((e) => e.status === 'Paid' && filterFn(e.date));
+  const goalEntries = (data.accountingGoalEntries || []).filter((g) => filterFn(g.date));
+  const supplierPayments = (data.purchases || []).flatMap((purchase) =>
+    (purchase.payments || []).filter((p) => filterFn(p.date))
+  );
+
+  let cashInCents = 0;
+  let bankInCents = 0;
+  payments.forEach((pay) => {
+    if (isCashMethod(pay.method)) cashInCents += toCents(pay.amount);
+    else bankInCents += toCents(pay.amount);
+  });
+  reversals.forEach((rev) => {
+    const parent = (data.payments || []).find((p) => p.id === rev.paymentId);
+    if (isCashMethod(parent?.method)) cashInCents -= toCents(rev.amount);
+    else bankInCents -= toCents(rev.amount);
+  });
+
+  let cashOutCents = 0;
+  let bankOutCents = 0;
+  expenses.forEach((exp) => {
+    if (isCashMethod(exp.method)) cashOutCents += toCents(exp.amount);
+    else bankOutCents += toCents(exp.amount);
+  });
+  supplierPayments.forEach((pay) => {
+    if (isCashMethod(pay.method)) cashOutCents += toCents(pay.amount);
+    else bankOutCents += toCents(pay.amount);
+  });
+  goalEntries.forEach((entry) => {
+    const delta = entry.entryType === 'withdrawal' ? -toCents(entry.amount) : toCents(entry.amount);
+    if (isCashMethod(entry.method)) cashOutCents += delta;
+    else bankOutCents += delta;
+  });
+
+  return {
+    cashIn: fromCents(cashInCents),
+    bankIn: fromCents(bankInCents),
+    cashOut: fromCents(cashOutCents),
+    bankOut: fromCents(bankOutCents),
+    cashNetCents: cashInCents - cashOutCents,
+    bankNetCents: bankInCents - bankOutCents
+  };
+}
+
+function computeAccountingSummary(monthFilter = accountingMonth) {
+  const invoices = (data.invoices || []).filter((inv) => matchesAccountingMonth(inv.date, monthFilter));
+  const payments = (data.payments || []).filter((pay) => matchesAccountingMonth(pay.date, monthFilter));
+  const reversals = (data.paymentReversals || []).filter((rev) => matchesAccountingMonth(rev.date, monthFilter));
+  const expenses = (data.accountingExpenses || []).filter((exp) => matchesAccountingMonth(exp.date, monthFilter));
+  const goalEntries = (data.accountingGoalEntries || []).filter((entry) => matchesAccountingMonth(entry.date, monthFilter));
+  const supplierPayments = (data.purchases || []).flatMap((purchase) =>
+    (purchase.payments || []).filter((pay) => matchesAccountingMonth(pay.date, monthFilter)).map((pay) => ({
+      ...pay,
+      purchaseId: purchase.id,
+      supplierId: purchase.supplierId,
+      referenceNumber: purchase.reference || purchase.id
+    }))
+  );
+
+  const billedCents = invoices.reduce((sum, inv) => sum + toCents(inv.total), 0);
+  const grossPaymentsCents = payments.reduce((sum, pay) => sum + toCents(pay.amount), 0);
+  const reversalCents = reversals.reduce((sum, rev) => sum + toCents(rev.amount), 0);
+  const collectedCents = grossPaymentsCents - reversalCents;
+  const openReceivablesCents = (data.invoices || []).reduce((sum, inv) => sum + invoiceBalanceCents(inv), 0);
+
+  const totalExpensesCents = expenses.reduce((sum, exp) => sum + toCents(exp.amount), 0);
+  const paidExpensesCents = expenses.filter((exp) => exp.status === 'Paid').reduce((sum, exp) => sum + toCents(exp.amount), 0);
+  const pendingExpensesCents = expenses.filter((exp) => exp.status !== 'Paid').reduce((sum, exp) => sum + toCents(exp.amount), 0);
+
+  const goalAddedCents = goalEntries.filter((e) => e.entryType !== 'withdrawal').reduce((sum, e) => sum + toCents(e.amount), 0);
+  const goalWithdrawnCents = goalEntries.filter((e) => e.entryType === 'withdrawal').reduce((sum, e) => sum + toCents(e.amount), 0);
+  const goalContribCents = goalAddedCents - goalWithdrawnCents;
+
+  const supplierPaidCents = supplierPayments.reduce((sum, pay) => sum + toCents(pay.amount), 0);
+
+  const operatingNetCents = collectedCents - paidExpensesCents - supplierPaidCents;
+  const netAfterGoalsCents = operatingNetCents - goalContribCents;
+  const committedNetCents = collectedCents - totalExpensesCents - supplierPaidCents - goalContribCents;
+
+  const settings = { ...DEFAULT_ACCOUNTING_SETTINGS, ...(data.accountingSettings || {}) };
+  const taxReserveRate = Number(settings.taxReserveRate || 0);
+  const commissionRate = Number(settings.commissionRate || 0);
+  const estimatedTaxReserveCents = operatingNetCents > 0 ? Math.round(operatingNetCents * taxReserveRate / 100) : 0;
+  const estimatedCommissionCents = collectedCents > 0 ? Math.round(collectedCents * commissionRate / 100) : 0;
+  const retainedAfterTaxAndCommissionsCents = netAfterGoalsCents - estimatedTaxReserveCents - estimatedCommissionCents;
+
+  const periodChannels = computeChannelCashFlow((d) => matchesAccountingMonth(d, monthFilter));
+  const cumulativeChannels = computeChannelCashFlow((d) => upToAccountingMonth(d, monthFilter));
+  const closingCashCents = toCents(settings.openingCash) + cumulativeChannels.cashNetCents;
+  const closingBankCents = toCents(settings.openingBank) + cumulativeChannels.bankNetCents;
+
+  const collectionRate = billedCents > 0 ? Math.round(collectedCents / billedCents * 100) : 0;
+  const expenseRatio = collectedCents > 0 ? Math.round((paidExpensesCents + supplierPaidCents) / collectedCents * 100) : 0;
+
+  return {
+    invoices,
+    payments,
+    reversals,
+    expenses,
+    goalEntries,
+    supplierPayments,
+    billed: fromCents(billedCents),
+    grossPayments: fromCents(grossPaymentsCents),
+    reversalsTotal: fromCents(reversalCents),
+    collected: fromCents(collectedCents),
+    openReceivables: fromCents(openReceivablesCents),
+    totalExpenses: fromCents(totalExpensesCents),
+    paidExpenses: fromCents(paidExpensesCents),
+    pendingExpenses: fromCents(pendingExpensesCents),
+    goalAdded: fromCents(goalAddedCents),
+    goalWithdrawn: fromCents(goalWithdrawnCents),
+    goalContrib: fromCents(goalContribCents),
+    supplierPaid: fromCents(supplierPaidCents),
+    operatingNet: fromCents(operatingNetCents),
+    netAfterGoals: fromCents(netAfterGoalsCents),
+    committedNet: fromCents(committedNetCents),
+    taxReserveRate,
+    commissionRate,
+    estimatedTaxReserve: fromCents(estimatedTaxReserveCents),
+    estimatedCommission: fromCents(estimatedCommissionCents),
+    retainedAfterTaxAndCommissions: fromCents(retainedAfterTaxAndCommissionsCents),
+    openingCash: settings.openingCash,
+    openingBank: settings.openingBank,
+    periodCashNet: fromCents(periodChannels.cashNetCents),
+    periodBankNet: fromCents(periodChannels.bankNetCents),
+    periodCashIn: periodChannels.cashIn,
+    periodCashOut: periodChannels.cashOut,
+    periodBankIn: periodChannels.bankIn,
+    periodBankOut: periodChannels.bankOut,
+    closingCash: fromCents(closingCashCents),
+    closingBank: fromCents(closingBankCents),
+    combinedClosingCash: fromCents(closingCashCents + closingBankCents),
+    collectionRate,
+    expenseRatio
+  };
+}
+
+function generateRecurringExpensesForMonth(targetMonthKey) {
+  if (!canWriteAccounting()) {
+    showToast(`${activeOperator().role} access cannot create expenses.`);
+    return;
+  }
+  const monthKey = targetMonthKey === 'all' ? dateKey(today).slice(0, 7) : targetMonthKey;
+  const [targetYear, targetMonth] = monthKey.split('-').map(Number);
+  const maxDay = new Date(targetYear, targetMonth, 0, 12).getDate();
+  const existing = data.accountingExpenses || [];
+  const templates = new Map();
+  existing.forEach((exp) => {
+    if (!exp.recurring || exp.recurring === 'One-time') return;
+    const key = `${exp.title.trim().toLowerCase()}||${exp.category}`;
+    const prev = templates.get(key);
+    if (!prev || exp.date > prev.date) templates.set(key, exp);
+  });
+
+  const created = [];
+  templates.forEach((tpl) => {
+    const [srcYear, srcMonth, srcDay] = tpl.date.split('-').map(Number);
+    const monthsDiff = (targetYear - srcYear) * 12 + (targetMonth - srcMonth);
+    if (tpl.recurring === 'Quarterly' && Math.abs(monthsDiff) % 3 !== 0) return;
+    if (tpl.recurring === 'Yearly' && Math.abs(monthsDiff) % 12 !== 0) return;
+
+    if (tpl.recurring === 'Weekly') {
+      const startDay = ((srcDay - 1) % 7) + 1;
+      for (let d = startDay; d <= maxDay; d += 7) {
+        const occDate = `${monthKey}-${String(d).padStart(2, '0')}`;
+        const already = existing.some((e) => e.title.trim().toLowerCase() === tpl.title.trim().toLowerCase() && e.category === tpl.category && e.date === occDate);
+        if (!already && !created.some((e) => e.title === tpl.title && e.date === occDate)) {
+          created.push({
+            ...tpl,
+            id: `exp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            date: occDate,
+            dueDate: occDate,
+            status: 'Pending',
+            receipts: []
+          });
+        }
+      }
+      return;
+    }
+
+    const alreadyInMonth = existing.some((e) =>
+      e.title.trim().toLowerCase() === tpl.title.trim().toLowerCase() &&
+      e.category === tpl.category &&
+      monthKeyOf(e.date) === monthKey
+    );
+    if (alreadyInMonth) return;
+    const clampedDay = Math.min(Math.max(1, srcDay || 1), maxDay);
+    const occDate = `${monthKey}-${String(clampedDay).padStart(2, '0')}`;
+    created.push({
+      ...tpl,
+      id: `exp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      date: occDate,
+      dueDate: occDate,
+      status: 'Pending',
+      receipts: []
+    });
+  });
+
+  if (!created.length) {
+    showToast(`All recurring expenses are already scheduled for ${formatMonthLabel(monthKey)}.`);
+    return;
+  }
+  data.accountingExpenses = [...created, ...existing];
+  auditAccounting(
+    'Recurring bills generated',
+    'Expense',
+    monthKey,
+    `Generated ${created.length} recurring bill${created.length === 1 ? '' : 's'} for ${formatMonthLabel(monthKey)}`,
+    `${monthKey}-01`
+  );
+  if (saveData('expense')) {
+    accountingMonth = monthKey;
+    accountingView = 'expenses';
+    render();
+    showToast(`Generated ${created.length} recurring expense${created.length === 1 ? '' : 's'} for ${formatMonthLabel(monthKey)}.`);
+  }
+}
+
+function buildMonthlyAccountingHistory() {
+  return availableAccountingMonths().map((monthKey) => {
+    const s = computeAccountingSummary(monthKey);
+    return { monthKey, label: formatMonthLabel(monthKey, 'long'), ...s };
+  });
+}
+
+function buildAccountingLedger(monthFilter, typeFilter, query) {
+  const entries = [];
+  (data.payments || []).forEach((payment) => {
+    if (!matchesAccountingMonth(payment.date, monthFilter)) return;
+    const invoice = data.invoices.find((inv) => inv.id === payment.invoiceId);
+    const patient = patientById(invoice?.patientId);
+    entries.push({
+      id: payment.id,
+      date: payment.date,
+      month: formatMonthLabel(monthKeyOf(payment.date)),
+      type: 'Patient collection',
+      category: payment.method || 'Payment',
+      description: `${patient?.name || 'Patient'} · ${payment.invoiceId}${invoice?.service ? ` (${invoice.service})` : ''}`,
+      actor: 'Billing desk',
+      impactCents: toCents(payment.amount),
+      status: 'Collected'
+    });
+  });
+  (data.paymentReversals || []).forEach((reversal) => {
+    if (!matchesAccountingMonth(reversal.date, monthFilter)) return;
+    const payment = data.payments.find((p) => p.id === reversal.paymentId);
+    const invoice = data.invoices.find((inv) => inv.id === payment?.invoiceId);
+    const patient = patientById(invoice?.patientId);
+    entries.push({
+      id: reversal.id,
+      date: reversal.date,
+      month: formatMonthLabel(monthKeyOf(reversal.date)),
+      type: 'Payment reversal',
+      category: payment?.invoiceId || 'Billing',
+      description: `${patient?.name || 'Patient'} · ${reversal.reason || 'Payment reversed'}`,
+      actor: 'Billing desk',
+      impactCents: -toCents(reversal.amount),
+      status: 'Reversed'
+    });
+  });
+  (data.accountingExpenses || []).forEach((expense) => {
+    if (!matchesAccountingMonth(expense.date, monthFilter)) return;
+    entries.push({
+      id: expense.id,
+      date: expense.date,
+      month: formatMonthLabel(monthKeyOf(expense.date)),
+      type: 'Operational expense',
+      category: expense.category,
+      description: `${expense.title}${expense.vendor ? ` · ${expense.vendor}` : ''}${expense.recurring && expense.recurring !== 'One-time' ? ` (${expense.recurring})` : ''}`,
+      actor: expense.createdBy ? `${expense.createdBy}` : 'Practice admin',
+      impactCents: -toCents(expense.amount),
+      status: expense.status || 'Paid'
+    });
+  });
+  (data.accountingGoalEntries || []).forEach((entry) => {
+    if (!matchesAccountingMonth(entry.date, monthFilter)) return;
+    const goal = (data.accountingGoals || []).find((g) => g.id === entry.goalId);
+    const isWithdrawal = entry.entryType === 'withdrawal';
+    entries.push({
+      id: entry.id,
+      date: entry.date,
+      month: formatMonthLabel(monthKeyOf(entry.date)),
+      type: isWithdrawal ? 'Goal withdrawal' : 'Goal contribution',
+      category: goal?.type || 'Goal',
+      description: `${goal?.name || 'Financial goal'}${entry.note ? ` · ${entry.note}` : ''}`,
+      actor: entry.actorName ? `${entry.actorName} (${entry.actorRole || ''})` : 'Practice admin',
+      impactCents: isWithdrawal ? toCents(entry.amount) : -toCents(entry.amount),
+      status: isWithdrawal ? 'Withdrawal' : 'Allocated'
+    });
+  });
+  (data.purchases || []).forEach((purchase) => {
+    const supplier = supplierById(purchase.supplierId);
+    (purchase.payments || []).forEach((payment) => {
+      if (!matchesAccountingMonth(payment.date, monthFilter)) return;
+      entries.push({
+        id: payment.id,
+        date: payment.date,
+        month: formatMonthLabel(monthKeyOf(payment.date)),
+        type: 'Supplier payment',
+        category: 'Inventory & stock',
+        description: `${supplier?.name || 'Supplier'} · ${purchase.reference || purchase.id}`,
+        actor: 'Inventory purchasing',
+        impactCents: -toCents(payment.amount),
+        status: 'Paid'
+      });
+    });
+  });
+  (data.accountingAudit || []).forEach((audit) => {
+    if (!matchesAccountingMonth(audit.date, monthFilter)) return;
+    entries.push({
+      id: audit.id,
+      date: audit.date,
+      month: formatMonthLabel(monthKeyOf(audit.date)),
+      type: 'Audit log',
+      category: audit.recordType,
+      description: `${audit.action}: ${audit.details}`,
+      actor: audit.actorName ? `${audit.actorName} (${audit.actorRole || ''})` : 'System',
+      impactCents: 0,
+      status: 'Logged'
+    });
+  });
+
+  const q = query.trim().toLowerCase();
+  return entries
+    .filter((entry) => {
+      if (typeFilter !== 'All activity' && entry.type !== typeFilter) return false;
+      if (!q) return true;
+      return `${entry.date} ${entry.month} ${entry.type} ${entry.category} ${entry.description} ${entry.actor} ${entry.status}`.toLowerCase().includes(q);
+    })
+    .sort((a, b) => b.date.localeCompare(a.date));
+}
+
+function accountingCalculatorSummaryHtml(summary) {
+  const projectedIn = fromCents(toCents(summary.collected) + toCents(accountingCalcExtraIncome));
+  const projectedOut = fromCents(toCents(summary.paidExpenses) + toCents(summary.supplierPaid) + toCents(accountingCalcExtraExpense));
+  const projectedGoals = fromCents(toCents(summary.goalContrib) + toCents(accountingCalcExtraGoal));
+  const projectedNet = fromCents(toCents(projectedIn) - toCents(projectedOut) - toCents(projectedGoals));
+  return `<span>Projected collections: <strong>${moneyPrecise(projectedIn)}</strong> − Outflows: <strong>${moneyPrecise(projectedOut)}</strong> − Goals: <strong>${moneyPrecise(projectedGoals)}</strong></span>
+    <strong class="${projectedNet >= 0 ? 'amount-inflow' : 'amount-outflow'}">Projected Net: ${projectedNet >= 0 ? '+' : '−'}${moneyPrecise(Math.abs(projectedNet))}</strong>`;
+}
+
+function accountingDrillHtml(rowKey, summary) {
+  if (accountingInspectRow !== rowKey) return '';
+  let items = [];
+  if (rowKey === 'billed') {
+    items = summary.invoices.map((inv) => {
+      const patient = patientById(inv.patientId);
+      return `<div class="accounting-drill-item"><span><strong>${safe(inv.id)} · ${safe(patient?.name || 'Patient')}</strong><small>${safe(inv.date)} · ${safe(inv.service || 'Dental care')} · ${safe(invoiceStatus(inv))}</small></span><strong>${moneyPrecise(inv.total)}</strong></div>`;
+    });
+  } else if (rowKey === 'collected') {
+    items = summary.payments.map((pay) => {
+      const inv = data.invoices.find((i) => i.id === pay.invoiceId);
+      const patient = patientById(inv?.patientId);
+      return `<div class="accounting-drill-item"><span><strong>${safe(patient?.name || 'Patient')} · ${safe(pay.invoiceId)}</strong><small>${safe(pay.date)} · ${safe(pay.method || 'Payment')}</small></span><strong class="amount-inflow">+${moneyPrecise(pay.amount)}</strong></div>`;
+    });
+  } else if (rowKey === 'reversals') {
+    items = summary.reversals.map((rev) => `<div class="accounting-drill-item"><span><strong>${safe(rev.reason || 'Payment reversal')}</strong><small>${safe(rev.date)}</small></span><strong class="amount-outflow">−${moneyPrecise(rev.amount)}</strong></div>`);
+  } else if (rowKey === 'expenses') {
+    items = summary.expenses.map((exp) => `<div class="accounting-drill-item"><span><strong>${safe(exp.title)}</strong><small>${safe(exp.date)} · ${safe(exp.category)} · ${safe(exp.status)} (${safe(exp.method || '—')})</small></span><strong class="amount-outflow">−${moneyPrecise(exp.amount)}</strong></div>`);
+  } else if (rowKey === 'suppliers') {
+    items = summary.supplierPayments.map((pay) => {
+      const sup = supplierById(pay.supplierId);
+      return `<div class="accounting-drill-item"><span><strong>${safe(sup?.name || 'Supplier')} · ${safe(pay.referenceNumber)}</strong><small>${safe(pay.date)} · ${safe(pay.method || '—')}</small></span><strong class="amount-outflow">−${moneyPrecise(pay.amount)}</strong></div>`;
+    });
+  } else if (rowKey === 'goals') {
+    items = summary.goalEntries.map((entry) => {
+      const goal = (data.accountingGoals || []).find((g) => g.id === entry.goalId);
+      const isW = entry.entryType === 'withdrawal';
+      return `<div class="accounting-drill-item"><span><strong>${safe(goal?.name || 'Goal')} (${isW ? 'Withdrawal' : 'Contribution'})</strong><small>${safe(entry.date)} · ${safe(entry.method || '—')}</small></span><strong class="${isW ? 'amount-inflow' : 'amount-outflow'}">${isW ? '+' : '−'}${moneyPrecise(entry.amount)}</strong></div>`;
+    });
+  }
+  return `<div class="accounting-drill-drawer">${items.length ? items.join('') : '<span>No records in this period.</span>'}</div>`;
+}
+
+function printAccountingStatement(monthFilter = accountingMonth) {
+  const summary = computeAccountingSummary(monthFilter);
+  const periodLabel = monthFilter === 'all' ? 'All recorded months' : formatMonthLabel(monthFilter, 'long');
+  const budgets = { ...DEFAULT_EXPENSE_BUDGETS, ...(data.accountingBudgets || {}) };
+  const monthCount = monthFilter === 'all' ? Math.max(1, availableAccountingMonths().length) : 1;
+  const categoryRows = EXPENSE_CATEGORIES.map((cat) => {
+    const spent = fromCents(summary.expenses.filter((e) => e.category === cat).reduce((s, e) => s + toCents(e.amount), 0));
+    const budget = fromCents(toCents(budgets[cat] || 0) * monthCount);
+    const variance = fromCents(toCents(budget) - toCents(spent));
+    return `<tr><td>${safe(cat)}</td><td>${moneyPrecise(spent)}</td><td>${moneyPrecise(budget)}</td><td>${variance >= 0 ? `+${moneyPrecise(variance)} under` : `−${moneyPrecise(Math.abs(variance))} over`}</td></tr>`;
+  }).join('');
+
+  const printSheet = document.getElementById('billing-print-document') || document.createElement('article');
+  printSheet.id = 'billing-print-document';
+  printSheet.className = 'billing-print-document';
+  printSheet.innerHTML = `<header><h1>Meba Dental Clinic</h1><p>Practice Financial Statement &amp; P&amp;L · ${safe(periodLabel)}</p><p>Prepared by: ${safe(activeOperator().name)} (${safe(activeOperator().role)}) · ${safe(formatDate(dateKey(today), { month: 'long', day: 'numeric', year: 'numeric' }))}</p></header>
+    <dl>
+      <div><dt>Patient charges billed</dt><dd>${moneyPrecise(summary.billed)}</dd></div>
+      <div><dt>Net patient cash collected</dt><dd>${moneyPrecise(summary.collected)}</dd></div>
+      <div><dt>Paid operational expenses</dt><dd>−${moneyPrecise(summary.paidExpenses)}</dd></div>
+      <div><dt>Pending unpaid expenses</dt><dd>${moneyPrecise(summary.pendingExpenses)}</dd></div>
+      <div><dt>Inventory supplier payments</dt><dd>−${moneyPrecise(summary.supplierPaid)}</dd></div>
+      <div><dt>Operating net cash flow</dt><dd>${moneyPrecise(summary.operatingNet)}</dd></div>
+      <div><dt>Net goal &amp; reserve allocations</dt><dd>−${moneyPrecise(summary.goalContrib)}</dd></div>
+      <div><dt>Net retained surplus</dt><dd><strong>${moneyPrecise(summary.netAfterGoals)}</strong></dd></div>
+      <div><dt>Est. tax reserve (${summary.taxReserveRate}%)</dt><dd>${moneyPrecise(summary.estimatedTaxReserve)}</dd></div>
+      <div><dt>Provider commission pool (${summary.commissionRate}%)</dt><dd>${moneyPrecise(summary.estimatedCommission)}</dd></div>
+      <div><dt>Closing Cash / Bank combined</dt><dd><strong>${moneyPrecise(summary.combinedClosingCash)}</strong></dd></div>
+    </dl>
+    <table><thead><tr><th>Expense category</th><th>Actual spend</th><th>Budget (${monthCount} mo)</th><th>Variance</th></tr></thead><tbody>${categoryRows}</tbody></table>
+    <p class="print-disclaimer">Internal practice management statement generated from Meba Dental records.</p>`;
+  if (!printSheet.isConnected) document.body.append(printSheet);
+  window.print();
+}
+
+function accountingPage() {
+  const months = availableAccountingMonths();
+  if (accountingMonth !== 'all' && !months.includes(accountingMonth)) months.unshift(accountingMonth);
+  const summary = computeAccountingSummary(accountingMonth);
+  const periodLabel = accountingMonth === 'all' ? 'All recorded months' : formatMonthLabel(accountingMonth, 'long');
+  const currentMonthKey = dateKey(today).slice(0, 7);
+  const budgets = { ...DEFAULT_EXPENSE_BUDGETS, ...(data.accountingBudgets || {}) };
+  const budgetScale = accountingMonth === 'all' ? Math.max(1, months.length) : 1;
+  const overdueBills = getOverdueExpenses();
+  const upcomingBills = getUpcomingExpenses();
+  const operator = activeOperator();
+  const writable = canWriteAccounting();
+  const owner = isPracticeOwner();
+
+  const roleBanner = !writable
+    ? `<div class="accounting-role-banner"><span>Viewing as <strong>${safe(operator.name)}</strong> (${safe(operator.role)}) — accounting records are read-only for clinical providers.</span><span class="status read-only">Read-only</span></div>`
+    : '';
+
+  const dueAlertStrip = overdueBills.length
+    ? `<div class="accounting-alert-strip"><span><strong>${overdueBills.length} overdue operational bill${overdueBills.length === 1 ? '' : 's'}</strong> totaling <strong>${moneyPrecise(fromCents(overdueBills.reduce((s, e) => s + toCents(e.amount), 0)))}</strong> (${safe(overdueBills.map((e) => e.title).slice(0, 2).join(', '))}${overdueBills.length > 2 ? '…' : ''})</span><div class="accounting-alert-actions">${writable && overdueBills.length === 1 ? `<button type="button" class="button button-small" data-accounting-expense-pay="${safe(overdueBills[0].id)}">Mark paid</button>` : ''}<button type="button" class="button button-small" data-accounting-filter-pending>Review pending bills</button></div></div>`
+    : upcomingBills.length
+      ? `<div class="accounting-alert-strip upcoming"><span><strong>${upcomingBills.length} bill${upcomingBills.length === 1 ? '' : 's'} due within 7 days</strong> totaling <strong>${moneyPrecise(fromCents(upcomingBills.reduce((s, e) => s + toCents(e.amount), 0)))}</strong></span><button type="button" class="button button-small" data-accounting-filter-pending>View upcoming</button></div>`
+      : '';
+
+  const monthControls = `<div class="accounting-controls">
+    <div class="accounting-month-picker">
+      <label>Period / month
+        <div class="accounting-month-nav">
+          <button type="button" class="date-arrow" data-accounting-month-shift="-1" aria-label="Previous month" ${accountingMonth === 'all' ? 'disabled' : ''}>‹</button>
+          <select id="accounting-month-filter" class="select-control" aria-label="Select accounting month">
+            <option value="all" ${accountingMonth === 'all' ? 'selected' : ''}>All months (cumulative)</option>
+            ${months.map((m) => `<option value="${safe(m)}" ${accountingMonth === m ? 'selected' : ''}>${safe(formatMonthLabel(m, 'long'))}</option>`).join('')}
+          </select>
+          <button type="button" class="date-arrow" data-accounting-month-shift="1" aria-label="Next month" ${accountingMonth === 'all' ? 'disabled' : ''}>›</button>
+          ${accountingMonth !== currentMonthKey ? `<button type="button" class="button button-small" data-accounting-month-reset>This month</button>` : ''}
+        </div>
+      </label>
+    </div>
+    <div class="accounting-period-summary">
+      <span>Showing: <strong>${safe(periodLabel)}</strong></span>
+      <span>Open patient AR: <strong>${moneyPrecise(summary.openReceivables)}</strong></span>
+      <span id="accounting-sync-pill" class="accounting-sync-pill ${safe(accountingSyncStatus)}">${safe(accountingSyncLabel)}</span>
+    </div>
+  </div>`;
+
+  const kpiCards = `<div class="billing-highlight">
+    <div class="billing-box">
+      <span>Patient collections (${safe(accountingMonth === 'all' ? 'all' : formatMonthLabel(accountingMonth))})</span>
+      <strong class="amount-inflow">${moneyPrecise(summary.collected)}</strong>
+      <small>${summary.payments.length} payment${summary.payments.length === 1 ? '' : 's'} · ${summary.collectionRate}% of ${moneyPrecise(summary.billed)} billed</small>
+    </div>
+    <div class="billing-box">
+      <span>Operational expenses</span>
+      <strong class="amount-outflow">${moneyPrecise(summary.totalExpenses)}</strong>
+      <small>${moneyPrecise(summary.paidExpenses)} paid · ${moneyPrecise(summary.pendingExpenses)} pending</small>
+    </div>
+    <div class="billing-box">
+      <span>Goals, loans &amp; reserves</span>
+      <strong>${moneyPrecise(summary.goalContrib)}</strong>
+      <small>${moneyPrecise(summary.goalAdded)} added${summary.goalWithdrawn > 0 ? ` · ${moneyPrecise(summary.goalWithdrawn)} withdrawn` : ''}</small>
+    </div>
+    <div class="billing-box ${summary.netAfterGoals < 0 ? 'overdue-box' : ''}">
+      <span>Net practice surplus</span>
+      <strong class="${summary.netAfterGoals >= 0 ? 'amount-inflow' : 'amount-outflow'}">${summary.netAfterGoals >= 0 ? '+' : '−'}${moneyPrecise(Math.abs(summary.netAfterGoals))}</strong>
+      <small>Closing Cash + Bank: ${moneyPrecise(summary.combinedClosingCash)}</small>
+    </div>
+  </div>`;
+
+  const tabs = `<div class="chart-tabs accounting-tabs" role="tablist" aria-label="Accounting sections">
+    <button role="tab" class="chart-tab ${accountingView === 'overview' ? 'active' : ''}" aria-selected="${accountingView === 'overview'}" data-accounting-view="overview">Calculations &amp; P&amp;L</button>
+    <button role="tab" class="chart-tab ${accountingView === 'expenses' ? 'active' : ''}" aria-selected="${accountingView === 'expenses'}" data-accounting-view="expenses">Expenses <span class="tab-count">${summary.expenses.length}</span></button>
+    <button role="tab" class="chart-tab ${accountingView === 'goals' ? 'active' : ''}" aria-selected="${accountingView === 'goals'}" data-accounting-view="goals">Goals, loans &amp; insurance <span class="tab-count">${(data.accountingGoals || []).length}</span></button>
+    <button role="tab" class="chart-tab ${accountingView === 'monthly' ? 'active' : ''}" aria-selected="${accountingView === 'monthly'}" data-accounting-view="monthly">Monthly history</button>
+    <button role="tab" class="chart-tab ${accountingView === 'ledger' ? 'active' : ''}" aria-selected="${accountingView === 'ledger'}" data-accounting-view="ledger">Activity log</button>
+  </div>`;
+
+  let content = '';
+  if (accountingView === 'overview') {
+    const categoryTotals = new Map(EXPENSE_CATEGORIES.map((cat) => [cat, 0]));
+    summary.expenses.forEach((exp) => {
+      categoryTotals.set(exp.category, fromCents(toCents(categoryTotals.get(exp.category) || 0) + toCents(exp.amount)));
+    });
+    const totalBudgetCents = EXPENSE_CATEGORIES.reduce((s, cat) => s + toCents(budgets[cat] || 0) * budgetScale, 0);
+    const totalBudget = fromCents(totalBudgetCents);
+    const sortedCategories = EXPENSE_CATEGORIES.map((cat) => [cat, categoryTotals.get(cat) || 0])
+      .filter(([cat, amt]) => amt > 0 || Number(budgets[cat] || 0) > 0)
+      .sort((a, b) => b[1] - a[1]);
+
+    const categoryRows = sortedCategories.map(([cat, amt]) => {
+      const catBudget = fromCents(toCents(budgets[cat] || 0) * budgetScale);
+      const pctOfBudget = catBudget > 0 ? Math.round(amt / catBudget * 100) : 0;
+      const barWidth = Math.min(100, catBudget > 0 ? pctOfBudget : (summary.totalExpenses > 0 ? Math.round(amt / summary.totalExpenses * 100) : 0));
+      const barState = catBudget > 0 && amt > catBudget ? 'over-budget' : pctOfBudget >= 85 ? 'near-limit' : 'on-track';
+      const variance = fromCents(toCents(catBudget) - toCents(amt));
+      return `<div class="accounting-category-row">
+        <div class="accounting-category-top">
+          <strong>${safe(cat)}${catBudget > 0 ? `<span>${pctOfBudget}% of budget</span>` : ''}</strong>
+          <strong>${moneyPrecise(amt)}</strong>
+        </div>
+        <div class="accounting-category-track"><i class="${barState}" style="width:${barWidth}%"></i></div>
+        ${catBudget > 0 ? `<div class="accounting-category-budget"><span>Budget: ${moneyPrecise(catBudget)}</span>${variance < 0 ? `<span class="status over-budget">Over by ${moneyPrecise(Math.abs(variance))}</span>` : `<span class="amount-inflow">${moneyPrecise(variance)} left</span>`}</div>` : ''}
+      </div>`;
+    }).join('');
+
+    const goalCards = (data.accountingGoals || []).map((goal) => {
+      const contributed = goalContributed(goal);
+      const remaining = goalRemaining(goal);
+      const pct = goalPercent(goal);
+      const interestTotal = goal.type === 'Loan payment' ? goalInterestPaid(goal) : 0;
+      return `<div class="goal-card">
+        <div class="goal-card-head">
+          <div><span class="goal-type-tag">${safe(goal.type)}</span><h3>${safe(goal.name)}</h3></div>
+          ${statusBadge(goalStatusLabel(goal))}
+        </div>
+        <div class="goal-progress-wrap">
+          <div class="goal-progress-meta"><span>${moneyPrecise(contributed)} of ${moneyPrecise(goal.targetAmount)}</span><strong>${pct}%</strong></div>
+          <div class="goal-progress-track"><span class="${pct >= 100 ? 'complete' : ''}" style="width:${pct}%"></span></div>
+        </div>
+        <div class="goal-card-meta">Remaining to target: <strong>${moneyPrecise(remaining)}</strong>${interestTotal > 0 ? ` · Interest paid: ${moneyPrecise(interestTotal)}` : ''}</div>
+        <div class="goal-card-actions">
+          ${writable ? `<button type="button" class="button button-small button-primary" data-accounting-goal-contribute="${safe(goal.id)}">＋ Payment</button>` : ''}
+          ${writable ? `<button type="button" class="button button-small" data-accounting-goal-withdraw="${safe(goal.id)}">− Withdraw</button>` : ''}
+          ${owner ? `<button type="button" class="button button-small" data-accounting-goal-edit="${safe(goal.id)}">Set target</button>` : ''}
+        </div>
+      </div>`;
+    }).join('');
+
+    const drillToggle = (key) => `<button type="button" class="accounting-drill-btn" data-accounting-drill="${key}">${accountingInspectRow === key ? 'Hide ▴' : 'Inspect ▾'}</button>`;
+
+    content = `<div class="accounting-split-grid">
+      <section class="panel">
+        <div class="panel-header">
+          <div><h2>Live financial calculations (${safe(periodLabel)})</h2><p>Linked to patient billing, reversals, expenses, suppliers &amp; goals</p></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="button button-small" data-action="print-accounting">⎙ Print P&amp;L</button>
+            <button type="button" class="text-link" data-page="billing">Patient billing →</button>
+          </div>
+        </div>
+        <div class="accounting-calc-list">
+          <div class="accounting-calc-row expandable"><div class="accounting-calc-row-main"><span><strong>1. Patient charges billed ${drillToggle('billed')}</strong><small>${summary.invoices.length} invoice${summary.invoices.length === 1 ? '' : 's'} in period · ${moneyPrecise(summary.openReceivables)} open AR</small></span><strong>${moneyPrecise(summary.billed)}</strong></div>${accountingDrillHtml('billed', summary)}</div>
+          <div class="accounting-calc-row expandable"><div class="accounting-calc-row-main"><span><strong>2. Gross patient payments ${drillToggle('collected')}</strong><small>From ${summary.payments.length} patient payment${summary.payments.length === 1 ? '' : 's'}</small></span><strong class="amount-inflow">+${moneyPrecise(summary.grossPayments)}</strong></div>${accountingDrillHtml('collected', summary)}</div>
+          <div class="accounting-calc-row expandable"><div class="accounting-calc-row-main"><span><strong>3. Less payment reversals ${drillToggle('reversals')}</strong><small>${summary.reversals.length} reversed payment${summary.reversals.length === 1 ? '' : 's'}</small></span><strong class="amount-outflow">−${moneyPrecise(summary.reversalsTotal)}</strong></div>${accountingDrillHtml('reversals', summary)}</div>
+          <div class="accounting-calc-row"><div class="accounting-calc-row-main"><span><strong>4. Net patient cash collected</strong><small>Actual cash received from patient billing</small></span><strong class="amount-inflow">${moneyPrecise(summary.collected)}</strong></div></div>
+          <div class="accounting-calc-row expandable"><div class="accounting-calc-row-main"><span><strong>5. Less paid operational expenses ${drillToggle('expenses')}</strong><small>${moneyPrecise(summary.pendingExpenses)} pending unpaid in period</small></span><strong class="amount-outflow">−${moneyPrecise(summary.paidExpenses)}</strong></div>${accountingDrillHtml('expenses', summary)}</div>
+          <div class="accounting-calc-row expandable"><div class="accounting-calc-row-main"><span><strong>6. Less inventory supplier payments ${drillToggle('suppliers')}</strong><small>${summary.supplierPayments.length} vendor payment${summary.supplierPayments.length === 1 ? '' : 's'}</small></span><strong class="amount-outflow">−${moneyPrecise(summary.supplierPaid)}</strong></div>${accountingDrillHtml('suppliers', summary)}</div>
+          <div class="accounting-calc-row"><div class="accounting-calc-row-main"><span><strong>7. Operating net cash flow</strong><small>Collections minus paid operational &amp; supplier outflows</small></span><strong class="${summary.operatingNet >= 0 ? 'amount-inflow' : 'amount-outflow'}">${summary.operatingNet >= 0 ? '+' : '−'}${moneyPrecise(Math.abs(summary.operatingNet))}</strong></div></div>
+          <div class="accounting-calc-row expandable"><div class="accounting-calc-row-main"><span><strong>8. Net goal &amp; reserve transfers ${drillToggle('goals')}</strong><small>${moneyPrecise(summary.goalAdded)} allocated − ${moneyPrecise(summary.goalWithdrawn)} withdrawn</small></span><strong class="amount-outflow">−${moneyPrecise(summary.goalContrib)}</strong></div>${accountingDrillHtml('goals', summary)}</div>
+          <div class="accounting-calc-row total-row"><div class="accounting-calc-row-main"><span><strong>Net retained surplus / (deficit)</strong><small>If pending expenses (${moneyPrecise(summary.pendingExpenses)}) are also paid: ${moneyPrecise(summary.committedNet)}</small></span><strong class="${summary.netAfterGoals >= 0 ? 'amount-inflow' : 'amount-outflow'}">${summary.netAfterGoals >= 0 ? '+' : '−'}${moneyPrecise(Math.abs(summary.netAfterGoals))}</strong></div></div>
+        </div>
+        <div class="accounting-ratios">
+          <div><span>Collection rate</span><strong>${summary.collectionRate}%</strong></div>
+          <div><span>Expense-to-collection</span><strong>${summary.expenseRatio}%</strong></div>
+          <div><span>Unpaid expenses</span><strong>${moneyPrecise(summary.pendingExpenses)}</strong></div>
+        </div>
+        <div class="accounting-tax-grid">
+          <div class="accounting-tax-box"><span>Est. tax reserve (${summary.taxReserveRate}%)</span><strong>${moneyPrecise(summary.estimatedTaxReserve)}</strong><small>Of positive operating net</small></div>
+          <div class="accounting-tax-box"><span>Provider commission pool (${summary.commissionRate}%)</span><strong>${moneyPrecise(summary.estimatedCommission)}</strong><small>Of net patient collections</small></div>
+          <div class="accounting-tax-box"><span>Owner retained after est.</span><strong class="${summary.retainedAfterTaxAndCommissions >= 0 ? 'amount-inflow' : 'amount-outflow'}">${summary.retainedAfterTaxAndCommissions >= 0 ? '+' : '−'}${moneyPrecise(Math.abs(summary.retainedAfterTaxAndCommissions))}</strong><small>After goals, taxes &amp; splits</small></div>
+        </div>
+        <div class="accounting-reconcile-grid">
+          <div class="reconcile-card">
+            <h3>Cash drawer reconciliation</h3>
+            <strong>${moneyPrecise(summary.closingCash)}</strong>
+            <div class="reconcile-meta">
+              <div><span>Opening cash</span><strong>${moneyPrecise(summary.openingCash)}</strong></div>
+              <div><span>Period net cash</span><strong class="${summary.periodCashNet >= 0 ? 'amount-inflow' : 'amount-outflow'}">${summary.periodCashNet >= 0 ? '+' : '−'}${moneyPrecise(Math.abs(summary.periodCashNet))}</strong></div>
+            </div>
+          </div>
+          <div class="reconcile-card">
+            <h3>Bank &amp; card account</h3>
+            <strong>${moneyPrecise(summary.closingBank)}</strong>
+            <div class="reconcile-meta">
+              <div><span>Opening bank</span><strong>${moneyPrecise(summary.openingBank)}</strong></div>
+              <div><span>Period net bank</span><strong class="${summary.periodBankNet >= 0 ? 'amount-inflow' : 'amount-outflow'}">${summary.periodBankNet >= 0 ? '+' : '−'}${moneyPrecise(Math.abs(summary.periodBankNet))}</strong></div>
+            </div>
+          </div>
+          <div class="reconcile-card">
+            <h3>Combined closing balance</h3>
+            <strong>${moneyPrecise(summary.combinedClosingCash)}</strong>
+            <div class="reconcile-meta">
+              <div><span>Cash + Bank</span><strong>Reconciled</strong></div>
+              <div>${owner ? `<button type="button" class="text-link" data-action="edit-accounting-settings">Edit balances &amp; rates</button>` : '<span>Owner editable</span>'}</div>
+            </div>
+          </div>
+        </div>
+        <div class="accounting-calculator">
+          <div class="accounting-calculator-head"><h3>What-if surplus calculator</h3><span>Test additional collections, expenses, or goal allocations</span></div>
+          <div class="accounting-calculator-inputs">
+            <label class="field"><span>Extra patient collections ($)</span><input type="number" step="10" min="0" class="accounting-calc-input" data-calc-field="income" value="${safe(accountingCalcExtraIncome)}"></label>
+            <label class="field"><span>Planned extra expense ($)</span><input type="number" step="10" min="0" class="accounting-calc-input" data-calc-field="expense" value="${safe(accountingCalcExtraExpense)}"></label>
+            <label class="field"><span>Extra goal allocation ($)</span><input type="number" step="10" min="0" class="accounting-calc-input" data-calc-field="goal" value="${safe(accountingCalcExtraGoal)}"></label>
+          </div>
+          <div class="accounting-calculator-result" id="accounting-calc-output">${accountingCalculatorSummaryHtml(summary)}</div>
+        </div>
+      </section>
+      <section class="panel">
+        <div class="panel-header">
+          <div><h2>Expenses vs. category budget</h2><p>${moneyPrecise(summary.totalExpenses)} spent of ${moneyPrecise(totalBudget)} planned (${budgetScale} mo)</p></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            ${owner ? '<button type="button" class="button button-small" data-action="edit-budgets">Set budgets</button>' : ''}
+            <button type="button" class="text-link" data-accounting-view="expenses">Manage →</button>
+          </div>
+        </div>
+        <div class="accounting-category-list">${categoryRows}</div>
+      </section>
+    </div>
+    <div class="panel-header" style="background:#fff;border:1px solid var(--line);border-radius:10px 10px 0 0;"><div><h2>Goals, loan payoffs &amp; insurance targets</h2><p>Track cumulative progress, loan principal vs. interest, and reserve withdrawals</p></div>${owner ? '<button type="button" class="button button-small" data-action="add-goal">＋ New goal / target</button>' : ''}</div>
+    <div class="accounting-goals-grid" style="margin-top:12px;">${goalCards || '<div class="empty-state">No financial goals added yet.</div>'}</div>`;
+  } else if (accountingView === 'expenses') {
+    const q = accountingSearch.trim().toLowerCase();
+    const visibleExpenses = summary.expenses.filter((exp) => {
+      if (accountingExpenseCategory !== 'All categories' && exp.category !== accountingExpenseCategory) return false;
+      if (accountingExpenseStatus !== 'All statuses' && exp.status !== accountingExpenseStatus) return false;
+      if (!q) return true;
+      return `${exp.title} ${exp.category} ${exp.vendor || ''} ${exp.notes || ''} ${exp.method || ''}`.toLowerCase().includes(q);
+    }).sort((a, b) => b.date.localeCompare(a.date));
+    const recurringTotal = fromCents(visibleExpenses.filter((exp) => exp.recurring && exp.recurring !== 'One-time').reduce((s, e) => s + toCents(e.amount), 0));
+    const totalBudget = fromCents(EXPENSE_CATEGORIES.reduce((s, cat) => s + toCents(budgets[cat] || 0) * budgetScale, 0));
+    const todayStr = dateKey(today);
+    const rows = visibleExpenses.map((exp) => {
+      const isOverdue = exp.status !== 'Paid' && exp.dueDate && exp.dueDate < todayStr;
+      const receiptsCount = Array.isArray(exp.receipts) ? exp.receipts.length : 0;
+      return `<tr>
+        <td>${safe(formatDate(exp.date, { month: 'short', day: 'numeric', year: 'numeric' }))}<div class="table-sub">${exp.dueDate ? `Due ${safe(formatDate(exp.dueDate, { month: 'short', day: 'numeric' }))}` : safe(formatMonthLabel(monthKeyOf(exp.date)))}${isOverdue ? ' · <strong class="amount-outflow">Overdue</strong>' : ''}</div></td>
+        <td><span class="table-primary">${safe(exp.title)}</span><div class="table-sub">${safe(exp.vendor || 'No vendor specified')}${exp.notes ? ` · ${safe(exp.notes)}` : ''}</div></td>
+        <td>${safe(exp.category)}</td>
+        <td>${safe(exp.recurring || 'One-time')}</td>
+        <td>${safe(exp.method || '—')}${receiptsCount ? `<div class="table-sub"><button type="button" class="table-action" data-accounting-expense-receipts="${safe(exp.id)}">📎 ${receiptsCount} receipt${receiptsCount === 1 ? '' : 's'}</button></div>` : ''}</td>
+        <td class="amount-outflow">−${moneyPrecise(exp.amount)}</td>
+        <td>${statusBadge(exp.status || 'Paid')}</td>
+        <td><div class="table-actions">
+          ${writable && exp.status !== 'Paid' ? `<button type="button" class="table-action" data-accounting-expense-pay="${safe(exp.id)}">Mark paid</button>` : ''}
+          ${writable ? `<button type="button" class="table-action" data-accounting-expense-edit="${safe(exp.id)}">Edit</button>` : ''}
+          ${writable ? `<button type="button" class="table-action" data-accounting-expense-duplicate="${safe(exp.id)}">Copy to this month</button>` : ''}
+          ${owner ? `<button type="button" class="table-action destructive-link" data-accounting-expense-delete="${safe(exp.id)}">Delete</button>` : ''}
+        </div></td>
+      </tr>`;
+    }).join('');
+    content = `<div class="summary-strip">
+        <span><strong>${visibleExpenses.length}</strong> expense records</span>
+        <span><strong>${moneyPrecise(fromCents(visibleExpenses.reduce((s, e) => s + toCents(e.amount), 0)))}</strong> filtered spend</span>
+        <span><strong>${moneyPrecise(totalBudget)}</strong> period budget</span>
+        <span><strong>${moneyPrecise(recurringTotal)}</strong> recurring</span>
+      </div>
+      <div class="toolbar">
+        <label class="search-box"><span aria-hidden="true">⌕</span><input id="accounting-search" type="search" aria-label="Search expenses" placeholder="Search expense, vendor, category or note…" value="${safe(accountingSearch)}"></label>
+        <select class="select-control" id="accounting-category-filter" aria-label="Filter expense category">
+          <option>All categories</option>
+          ${EXPENSE_CATEGORIES.map((cat) => `<option ${accountingExpenseCategory === cat ? 'selected' : ''}>${safe(cat)}</option>`).join('')}
+        </select>
+        <select class="select-control" id="accounting-status-filter" aria-label="Filter expense status">
+          <option>All statuses</option>
+          ${['Paid', 'Pending', 'Scheduled'].map((st) => `<option ${accountingExpenseStatus === st ? 'selected' : ''}>${st}</option>`).join('')}
+        </select>
+        ${writable ? `<button type="button" class="button button-small" data-action="generate-recurring">↻ Generate recurring bills</button>` : ''}
+        ${owner ? `<button type="button" class="button button-small" data-action="edit-budgets">Set budgets</button>` : ''}
+        <button type="button" class="button button-small" data-action="export-expenses">↓ Export CSV</button>
+      </div>
+      <div class="table-wrap"><table class="accounting-table"><thead><tr><th>DATE &amp; DUE</th><th>EXPENSE &amp; PAYEE</th><th>CATEGORY</th><th>FREQUENCY</th><th>METHOD &amp; RECEIPT</th><th>AMOUNT</th><th>STATUS</th><th>ACTIONS</th></tr></thead><tbody>${rows || '<tr><td colspan="8" class="table-empty">No operational expenses match these filters.</td></tr>'}</tbody></table></div>`;
+  } else if (accountingView === 'goals') {
+    const goals = data.accountingGoals || [];
+    const totalTarget = fromCents(goals.reduce((s, g) => s + toCents(g.targetAmount), 0));
+    const totalSaved = fromCents(goals.reduce((s, g) => s + goalContributedCents(g), 0));
+    const totalRemaining = fromCents(goals.reduce((s, g) => s + toCents(goalRemaining(g)), 0));
+    const cards = goals.map((goal) => {
+      const contributed = goalContributed(goal);
+      const remaining = goalRemaining(goal);
+      const pct = goalPercent(goal);
+      const monthsEst = goal.monthlyTarget > 0 && remaining > 0 ? Math.ceil(remaining / Number(goal.monthlyTarget)) : 0;
+      const monthEntries = (data.accountingGoalEntries || []).filter((e) => e.goalId === goal.id && matchesAccountingMonth(e.date, accountingMonth));
+      const periodTotal = fromCents(monthEntries.reduce((s, e) => s + (e.entryType === 'withdrawal' ? -toCents(e.amount) : toCents(e.amount)), 0));
+      const interestTotal = goal.type === 'Loan payment' ? goalInterestPaid(goal) : 0;
+      return `<article class="goal-card">
+        <div class="goal-card-head">
+          <div><span class="goal-type-tag">${safe(goal.type)}</span><h3>${safe(goal.name)}</h3></div>
+          ${statusBadge(goalStatusLabel(goal))}
+        </div>
+        <div class="goal-amounts">
+          <div><span>Target amount</span><strong>${moneyPrecise(goal.targetAmount)}</strong></div>
+          <div><span>${goal.type === 'Loan payment' ? 'Principal paid' : 'Saved / funded'}</span><strong>${moneyPrecise(contributed)}</strong></div>
+          <div><span>Remaining</span><strong>${moneyPrecise(remaining)}</strong></div>
+        </div>
+        <div class="goal-progress-wrap">
+          <div class="goal-progress-meta"><span>Progress toward target</span><strong>${pct}%</strong></div>
+          <div class="goal-progress-track"><span class="${pct >= 100 ? 'complete' : ''}" style="width:${pct}%"></span></div>
+        </div>
+        <div class="goal-card-meta">
+          <div>In ${safe(periodLabel)}: <strong>${moneyPrecise(periodTotal)}</strong>${goal.monthlyTarget ? ` · Plan: ${moneyPrecise(goal.monthlyTarget)}/mo` : ''}</div>
+          ${goal.type === 'Loan payment' ? `<div>APR: ${Number(goal.interestRate || 0)}% · Total interest paid: <strong>${moneyPrecise(interestTotal)}</strong></div>` : ''}
+          ${monthsEst > 0 ? `<div>Est. ${monthsEst} month${monthsEst === 1 ? '' : 's'} remaining at current monthly plan</div>` : ''}
+          ${goal.dueDate ? `<div>Target date: ${safe(formatDate(goal.dueDate, { month: 'short', day: 'numeric', year: 'numeric' }))}</div>` : ''}
+          ${goal.notes ? `<div>${safe(goal.notes)}</div>` : ''}
+        </div>
+        <div class="goal-card-actions">
+          ${writable ? `<button type="button" class="button button-small button-primary" data-accounting-goal-contribute="${safe(goal.id)}">＋ Payment</button>` : ''}
+          ${writable ? `<button type="button" class="button button-small" data-accounting-goal-withdraw="${safe(goal.id)}">− Withdraw</button>` : ''}
+          ${owner ? `<button type="button" class="button button-small" data-accounting-goal-edit="${safe(goal.id)}">Set target</button>` : ''}
+          <button type="button" class="button button-small" data-accounting-goal-history="${safe(goal.id)}">History</button>
+          ${owner ? `<button type="button" class="table-action destructive-link" data-accounting-goal-delete="${safe(goal.id)}">Delete</button>` : ''}
+        </div>
+      </article>`;
+    }).join('');
+    const goalEntries = (data.accountingGoalEntries || [])
+      .filter((entry) => matchesAccountingMonth(entry.date, accountingMonth) && (!accountingGoalFilterId || entry.goalId === accountingGoalFilterId))
+      .sort((a, b) => b.date.localeCompare(a.date));
+    const entryRows = goalEntries.map((entry) => {
+      const goal = goals.find((g) => g.id === entry.goalId);
+      const isWithdrawal = entry.entryType === 'withdrawal';
+      const splitNote = !isWithdrawal && goal?.type === 'Loan payment' && entry.principalAmount !== undefined
+        ? `<div class="table-sub">Principal ${moneyPrecise(entry.principalAmount)} · Interest ${moneyPrecise(entry.interestAmount || 0)}</div>`
+        : '';
+      return `<tr>
+        <td>${safe(formatDate(entry.date, { month: 'short', day: 'numeric', year: 'numeric' }))}<div class="table-sub">${safe(formatMonthLabel(monthKeyOf(entry.date)))}</div></td>
+        <td><span class="table-primary">${safe(goal?.name || 'Goal removed')}</span><div class="table-sub">${safe(goal?.type || 'Goal')}</div></td>
+        <td>${statusBadge(isWithdrawal ? 'Withdrawal' : 'Contribution')}</td>
+        <td>${safe(entry.method || '—')}</td>
+        <td>${safe(entry.note || '—')}${splitNote}</td>
+        <td class="${isWithdrawal ? 'amount-outflow' : 'amount-inflow'}">${isWithdrawal ? '−' : '+'}${moneyPrecise(entry.amount)}</td>
+        <td><div class="table-actions">
+          ${writable ? `<button type="button" class="table-action" data-accounting-goal-entry-edit="${safe(entry.id)}">Edit</button>` : ''}
+          ${owner ? `<button type="button" class="table-action destructive-link" data-accounting-goal-entry-delete="${safe(entry.id)}">Delete</button>` : ''}
+        </div></td>
+      </tr>`;
+    }).join('');
+    content = `<div class="summary-strip">
+        <span><strong>${moneyPrecise(totalTarget)}</strong> combined target</span>
+        <span><strong>${moneyPrecise(totalSaved)}</strong> funded / principal paid</span>
+        <span><strong>${moneyPrecise(totalRemaining)}</strong> remaining to reach all targets</span>
+      </div>
+      <div class="accounting-goals-grid">${cards || '<div class="empty-state"><strong>No goals configured</strong>Add a savings goal, loan payoff target, or insurance reserve to track progress.</div>'}</div>
+      <section class="panel">
+        <div class="panel-header">
+          <div><h2>Goal payments, withdrawals &amp; history (${safe(periodLabel)})</h2><p>Edit, delete, or audit every contribution and reserve payout</p></div>
+          ${accountingGoalFilterId ? '<button type="button" class="text-link" data-accounting-goal-history="">Show all goals</button>' : `<span class="text-link">${goalEntries.length} entries</span>`}
+        </div>
+        <div class="table-wrap"><table class="accounting-table"><thead><tr><th>DATE</th><th>GOAL</th><th>ENTRY TYPE</th><th>METHOD</th><th>NOTES &amp; BREAKDOWN</th><th>AMOUNT</th><th>ACTIONS</th></tr></thead><tbody>${entryRows || '<tr><td colspan="7" class="table-empty">No goal entries recorded in this period.</td></tr>'}</tbody></table></div>
+      </section>`;
+  } else if (accountingView === 'monthly') {
+    const monthlyRows = buildMonthlyAccountingHistory();
+    const maxVolume = Math.max(1, ...monthlyRows.map((m) => Math.max(m.collected, m.totalExpenses + Math.max(0, m.goalContrib) + m.supplierPaid)));
+    const comparisonHtml = monthlyRows.map((m) => {
+      const outflow = fromCents(toCents(m.paidExpenses) + toCents(m.supplierPaid) + Math.max(0, toCents(m.goalContrib)));
+      const inWidth = Math.round(m.collected / maxVolume * 100);
+      const outWidth = Math.round(outflow / maxVolume * 100);
+      return `<div class="period-chart-item">
+        <span class="period-chart-label">${safe(formatMonthLabel(m.monthKey))}</span>
+        <div class="period-series"><span>Collected</span><div class="period-track"><i class="collected-bar" style="width:${inWidth}%"></i></div><strong>${moneyPrecise(m.collected)}</strong></div>
+        <div class="period-series"><span>Outflows</span><div class="period-track"><i class="billed-bar" style="width:${outWidth}%"></i></div><strong>${moneyPrecise(outflow)}</strong></div>
+      </div>`;
+    }).join('');
+    const tableRows = monthlyRows.map((m) => `<tr>
+      <td><span class="table-primary">${safe(m.label)}</span></td>
+      <td>${moneyPrecise(m.billed)}</td>
+      <td class="amount-inflow">${moneyPrecise(m.collected)}<div class="table-sub">${m.collectionRate}% collected</div></td>
+      <td class="amount-outflow">${moneyPrecise(m.totalExpenses)}<div class="table-sub">${moneyPrecise(m.pendingExpenses)} pending</div></td>
+      <td>${moneyPrecise(m.goalContrib)}</td>
+      <td>${moneyPrecise(m.supplierPaid)}</td>
+      <td class="${m.netAfterGoals >= 0 ? 'amount-inflow' : 'amount-outflow'}">${m.netAfterGoals >= 0 ? '+' : '−'}${moneyPrecise(Math.abs(m.netAfterGoals))}</td>
+      <td><button type="button" class="button button-small" data-accounting-inspect-month="${safe(m.monthKey)}">Inspect month →</button></td>
+    </tr>`).join('');
+    content = `<section class="panel" style="margin-bottom:15px;">
+        <div class="panel-header"><div><h2>Monthly collections vs. outflows</h2><p>Compare patient cash received against operational expenses, supplier bills, and goal transfers</p></div><button type="button" class="button button-small" data-action="export-monthly-accounting">↓ Export monthly CSV</button></div>
+        <div class="period-chart-legend"><span><i class="legend-collected"></i>Patient collections</span><span><i class="legend-billed"></i>Paid expenses, suppliers &amp; goals</span></div>
+        <div class="period-chart-list">${comparisonHtml}</div>
+      </section>
+      <section class="panel">
+        <div class="panel-header"><div><h2>Month-by-month accounting history</h2><p>Click any month to inspect its detailed P&amp;L, expenses, and activity log</p></div><span class="text-link">${monthlyRows.length} months</span></div>
+        <div class="table-wrap"><table class="accounting-table"><thead><tr><th>MONTH</th><th>BILLED</th><th>COLLECTED</th><th>EXPENSES</th><th>GOALS</th><th>SUPPLIERS</th><th>NET SURPLUS</th><th>ACTION</th></tr></thead><tbody>${tableRows}</tbody></table></div>
+      </section>`;
+  } else {
+    const ledger = buildAccountingLedger(accountingMonth, accountingLedgerType, accountingSearch);
+    const ledgerTypes = ['All activity', 'Patient collection', 'Payment reversal', 'Operational expense', 'Goal contribution', 'Goal withdrawal', 'Supplier payment', 'Audit log'];
+    const rows = ledger.map((entry) => {
+      const impactText = entry.impactCents === 0
+        ? '—'
+        : `${entry.impactCents > 0 ? '+' : '−'}${moneyPrecise(Math.abs(fromCents(entry.impactCents)))}`;
+      const impactClass = entry.impactCents > 0 ? 'amount-inflow' : entry.impactCents < 0 ? 'amount-outflow' : '';
+      return `<tr>
+        <td>${safe(formatDate(entry.date, { month: 'short', day: 'numeric', year: 'numeric' }))}<div class="table-sub">${safe(entry.month)}</div></td>
+        <td><span class="table-primary">${safe(entry.type)}</span></td>
+        <td>${safe(entry.category)}</td>
+        <td>${safe(entry.description)}<div class="table-sub">Recorded by ${safe(entry.actor)}</div></td>
+        <td class="${impactClass}">${impactText}</td>
+        <td>${statusBadge(entry.status)}</td>
+      </tr>`;
+    }).join('');
+    content = `<div class="toolbar">
+        <label class="search-box"><span aria-hidden="true">⌕</span><input id="accounting-search" type="search" aria-label="Search accounting history" placeholder="Search month, patient, operator, expense or audit note…" value="${safe(accountingSearch)}"></label>
+        <select class="select-control" id="accounting-ledger-type" aria-label="Filter activity type">
+          ${ledgerTypes.map((t) => `<option ${accountingLedgerType === t ? 'selected' : ''}>${safe(t)}</option>`).join('')}
+        </select>
+        <button type="button" class="button button-small" data-action="export-accounting-ledger">↓ Export ledger</button>
+      </div>
+      <div class="table-wrap"><table class="accounting-table"><thead><tr><th>DATE &amp; MONTH</th><th>TYPE</th><th>CATEGORY / SOURCE</th><th>DETAILS &amp; OPERATOR</th><th>IMPACT</th><th>STATUS</th></tr></thead><tbody>${rows || '<tr><td colspan="6" class="table-empty">No accounting events match these filters.</td></tr>'}</tbody></table></div>`;
+  }
+
+  const headerButtons = [
+    `<button class="button" data-action="print-accounting">⎙ Print P&amp;L</button>`,
+    owner ? `<button class="button" data-action="edit-accounting-settings">Balances &amp; rates</button>` : '',
+    owner ? `<button class="button" data-action="add-goal">＋ Set goal / target</button>` : '',
+    writable ? `<button class="button button-primary" data-action="add-expense">＋ Add expense</button>` : ''
+  ].filter(Boolean).join('');
+
+  return `${pageHeading('PRACTICE FINANCES', 'Accounting & expenses', 'Track patient billing collections, category budgets, recurring expenses, cash vs. bank reconciliation, and financial goals.', headerButtons)}
+    ${roleBanner}
+    ${dueAlertStrip}
+    ${monthControls}
+    ${kpiCards}
+    ${tabs}
+    ${content}
+    <p class="demo-warning">Synced with practice database and local browser backup. Every change is attributed to the active operator (${safe(operator.name)} · ${safe(operator.role)}).</p>`;
+}
+
 function profilePage() {
   const photo = profilePhotoDraft === null ? profile.photo : profilePhotoDraft;
   const photoPreview = photo
@@ -1453,21 +2617,28 @@ function settingsPage() {
     </div>`;
 }
 
-const pages = { overview: overviewPage, appointments: appointmentsPage, patients: patientsPage, chart: patientChartPage, treatments: treatmentsPage, prescriptions: prescriptionsPage, billing: billingPage, 'billing-patient': billingPatientPage, inventory: inventoryPage, 'inventory-item': inventoryItemPage, reports: reportsPage, team: teamPage, profile: profilePage, settings: settingsPage };
+const pages = { overview: overviewPage, appointments: appointmentsPage, patients: patientsPage, chart: patientChartPage, treatments: treatmentsPage, prescriptions: prescriptionsPage, billing: billingPage, 'billing-patient': billingPatientPage, accounting: accountingPage, inventory: inventoryPage, 'inventory-item': inventoryItemPage, reports: reportsPage, team: teamPage, profile: profilePage, settings: settingsPage };
 function updateAccountSummary() {
+  const operator = activeOperator();
   const name = document.querySelector('[data-account-name]');
   const email = document.querySelector('[data-account-email]');
-  if (name) name.textContent = profile.name;
-  if (email) email.textContent = profile.email;
+  const roleEl = document.querySelector('[data-account-role]');
+  const selectEl = document.getElementById('operator-select');
+  if (name) name.textContent = operator.id === 's1' ? profile.name : operator.name;
+  if (email) email.textContent = operator.id === 's1' ? profile.email : operator.email;
+  if (roleEl) roleEl.textContent = operator.role;
+  if (selectEl && Array.isArray(data?.staff)) {
+    selectEl.innerHTML = data.staff.map((m) => `<option value="${safe(m.id)}" ${m.id === operator.id ? 'selected' : ''}>${safe(m.name)} (${safe(m.role)})</option>`).join('');
+  }
   document.querySelectorAll('[data-account-avatar]').forEach((avatar) => {
     avatar.replaceChildren();
-    if (profile.photo) {
+    if (operator.id === 's1' && profile.photo) {
       const image = new Image();
       image.alt = '';
       image.src = profile.photo;
       avatar.append(image);
     } else {
-      avatar.textContent = profileInitials(profile.name);
+      avatar.textContent = profileInitials(operator.id === 's1' ? profile.name : operator.name);
     }
   });
 }
@@ -1743,13 +2914,28 @@ function syncHomeVisitFields() {
   }
 }
 
+function syncLoanSplitFields() {
+  const entryType = document.getElementById('field-entryType')?.value;
+  if (!entryType) return;
+  const hideSplit = entryType === 'withdrawal';
+  ['principalAmount', 'interestAmount'].forEach((name) => {
+    const input = document.getElementById(`field-${name}`);
+    if (!input) return;
+    input.closest('.field').hidden = hideSplit;
+  });
+  const help = document.getElementById('loan-split-help');
+  if (help) help.hidden = hideSplit;
+}
+
 function openModal(mode, recordId = '') {
+  clearReceiptPreviewUrls();
   modalMode = mode;
   modalRecordId = recordId;
   if (mode !== 'edit-supply') inventoryEditReturnToModal = false;
   editingPatientId = mode === 'edit-patient' ? recordId : '';
   editingAppointmentId = mode === 'edit-appointment' ? recordId : '';
   const submitButton = document.getElementById('form-submit');
+  submitButton.hidden = false;
   submitButton.type = 'submit';
   submitButton.removeAttribute('data-action');
   submitButton.removeAttribute('data-inventory-edit');
@@ -2124,6 +3310,231 @@ function openModal(mode, recordId = '') {
     document.getElementById('modal-title').textContent = 'Edit appointment';
     document.getElementById('form-submit').innerHTML = 'Save appointment changes';
     formFields.innerHTML = appointmentFields(appointment, { editing: true });
+  } else if (mode === 'expense' || mode === 'edit-expense') {
+    if (!canWriteAccounting()) {
+      showToast(`${activeOperator().role} access is read-only for operational expenses.`);
+      return;
+    }
+    const expense = mode === 'edit-expense'
+      ? (data.accountingExpenses || []).find((item) => item.id === recordId)
+      : null;
+    if (mode === 'edit-expense' && !expense) {
+      showToast('This expense record could not be found.');
+      return;
+    }
+    const defaultDate = accountingMonth !== 'all'
+      ? (accountingMonth === dateKey(today).slice(0, 7) ? dateKey(today) : `${accountingMonth}-01`)
+      : dateKey(today);
+    const existingReceipts = Array.isArray(expense?.receipts) ? expense.receipts : [];
+    const existingReceiptsMarkup = existingReceipts.length
+      ? `<div class="field full"><label>Attached receipts (check to remove)</label><div class="receipt-chip-list">${existingReceipts.map((rec) => `<label class="receipt-chip"><input type="checkbox" name="removeReceipt-${safe(rec.id)}" value="1"> Remove ${safe(rec.name)}</label>`).join('')}</div></div>`
+      : '';
+    document.getElementById('modal-eyebrow').textContent = 'OPERATIONAL EXPENSES';
+    document.getElementById('modal-title').textContent = expense ? 'Edit expense' : 'Add operational expense';
+    submitButton.textContent = expense ? 'Save changes' : 'Save expense';
+    formFields.innerHTML = field('title', 'Expense description', 'text', { full: true, value: expense?.title, placeholder: 'e.g. Clinic rent, staff salary, electricity bill' }) +
+      field('category', 'Category', 'select', { options: EXPENSE_CATEGORIES.map((value) => ({ value, label: value, selected: (expense?.category || 'Rent') === value })) }) +
+      field('amount', 'Amount ($)', 'number', { min: '0.01', step: '0.01', value: expense?.amount ?? '' }) +
+      field('date', 'Expense date', 'date', { value: expense?.date || defaultDate }) +
+      field('dueDate', 'Due date', 'date', { required: false, value: expense?.dueDate || expense?.date || defaultDate }) +
+      field('status', 'Payment status', 'select', { options: ['Paid', 'Pending', 'Scheduled'].map((value) => ({ value, label: value, selected: (expense?.status || 'Paid') === value })) }) +
+      field('vendor', 'Vendor / payee', 'text', { required: false, value: expense?.vendor, placeholder: 'Landlord, utility company, staff member' }) +
+      field('method', 'Payment method', 'select', { options: ['Bank transfer', 'Card', 'Auto-debit', 'Cash', 'Check', 'Other'].map((value) => ({ value, label: value, selected: (expense?.method || 'Bank transfer') === value })) }) +
+      field('recurring', 'Frequency', 'select', { required: false, options: ['One-time', 'Monthly', 'Weekly', 'Quarterly', 'Yearly'].map((value) => ({ value, label: value, selected: (expense?.recurring || 'One-time') === value })) }) +
+      field('notes', 'Notes (optional)', 'textarea', { full: true, required: false, rows: 2, value: expense?.notes, placeholder: 'Receipt reference, month covered, or breakdown' }) +
+      existingReceiptsMarkup +
+      field('receiptFiles', 'Attach receipt photos or PDFs (optional)', 'file', { full: true, required: false, multiple: true, accept: 'image/*,application/pdf' }) +
+      '<p class="field-help full">Receipts are stored locally in browser IndexedDB for instant preview and P&amp;L audits (images &amp; PDFs up to 15 MB each).</p>';
+  } else if (mode === 'view-receipts') {
+    const expense = (data.accountingExpenses || []).find((item) => item.id === recordId);
+    if (!expense) {
+      showToast('This expense record could not be found.');
+      return;
+    }
+    const receipts = Array.isArray(expense.receipts) ? expense.receipts : [];
+    document.getElementById('modal-eyebrow').textContent = 'EXPENSE RECEIPTS';
+    document.getElementById('modal-title').textContent = expense.title;
+    submitButton.hidden = true;
+    formFields.innerHTML = `<p class="payment-context full">${safe(expense.category)} · ${moneyPrecise(expense.amount)} · ${safe(formatDate(expense.date, { month: 'short', day: 'numeric', year: 'numeric' }))}</p>
+      <div id="receipt-preview-container" class="receipt-preview-list full">${receipts.length ? '<p class="table-sub">Loading attached receipts…</p>' : '<p class="table-sub">No receipt files attached to this expense.</p>'}</div>`;
+    if (receipts.length) {
+      Promise.all(receipts.map(async (rec) => {
+        const stored = await getImagingFile(rec.id).catch(() => null);
+        return { rec, stored };
+      })).then((loaded) => {
+        const container = document.getElementById('receipt-preview-container');
+        if (!container || modalMode !== 'view-receipts' || modalRecordId !== recordId) return;
+        container.innerHTML = loaded.map(({ rec, stored }) => {
+          if (!stored?.blob) {
+            return `<div class="receipt-preview-card"><div><strong>${safe(rec.name)}</strong><div class="table-sub">File is stored on the original browser where it was uploaded.</div></div></div>`;
+          }
+          const url = URL.createObjectURL(stored.blob);
+          receiptPreviewUrls.push(url);
+          const mime = stored.type || rec.mime || '';
+          const preview = mime.startsWith('image/')
+            ? `<img src="${url}" alt="${safe(rec.name)}">`
+            : mime === 'application/pdf'
+              ? `<iframe src="${url}" title="${safe(rec.name)}"></iframe>`
+              : `<div class="table-sub">${safe(mime || 'Document')} · ${safe(formatFileSize(rec.size || stored.size || 0))}</div>`;
+          return `<div class="receipt-preview-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong>${safe(rec.name)} (${safe(formatFileSize(rec.size || stored.size || 0))})</strong>
+              <button type="button" class="button button-small" data-imaging-file="${safe(rec.id)}">↓ Download</button>
+            </div>
+            ${preview}
+          </div>`;
+        }).join('');
+      });
+    }
+  } else if (mode === 'delete-expense') {
+    if (!isPracticeOwner()) {
+      showToast('Only a Practice owner can delete expense records.');
+      return;
+    }
+    const expense = (data.accountingExpenses || []).find((item) => item.id === recordId);
+    if (!expense) {
+      showToast('This expense record could not be found.');
+      return;
+    }
+    document.getElementById('modal-eyebrow').textContent = 'REMOVE EXPENSE';
+    document.getElementById('modal-title').textContent = 'Delete expense record';
+    submitButton.textContent = 'Delete expense';
+    formFields.innerHTML = `<p class="payment-context full">Remove <strong>${safe(expense.title)}</strong> (${safe(expense.category)} · ${moneyPrecise(expense.amount)} on ${safe(formatDate(expense.date, { month: 'short', day: 'numeric', year: 'numeric' }))})? An audit entry will be added to the accounting log.</p>`;
+  } else if (mode === 'accounting-budgets') {
+    if (!isPracticeOwner()) {
+      showToast('Only a Practice owner can edit monthly category budgets.');
+      return;
+    }
+    const budgets = { ...DEFAULT_EXPENSE_BUDGETS, ...(data.accountingBudgets || {}) };
+    document.getElementById('modal-eyebrow').textContent = 'BUDGET PLANNING';
+    document.getElementById('modal-title').textContent = 'Monthly category budgets';
+    submitButton.textContent = 'Save budgets';
+    formFields.innerHTML = `<div class="budget-modal-grid full">${EXPENSE_CATEGORIES.map((cat, idx) =>
+      field(`budget_${idx}`, `${cat} ($ / mo)`, 'number', { min: '0', step: '10', value: budgets[cat] ?? 0 })
+    ).join('')}</div><p class="field-help full">Used to track monthly variance and over-budget alerts across operational expense categories.</p>`;
+  } else if (mode === 'accounting-settings') {
+    if (!isPracticeOwner()) {
+      showToast('Only a Practice owner can edit cash balances and tax/commission rates.');
+      return;
+    }
+    const settings = { ...DEFAULT_ACCOUNTING_SETTINGS, ...(data.accountingSettings || {}) };
+    document.getElementById('modal-eyebrow').textContent = 'RECONCILIATION & RATES';
+    document.getElementById('modal-title').textContent = 'Opening balances & reserve rates';
+    submitButton.textContent = 'Save settings';
+    formFields.innerHTML = field('openingCash', 'Opening cash drawer balance ($)', 'number', { step: '0.01', value: settings.openingCash ?? 0 }) +
+      field('openingBank', 'Opening bank / card balance ($)', 'number', { step: '0.01', value: settings.openingBank ?? 0 }) +
+      field('taxReserveRate', 'Estimated tax reserve (%)', 'number', { min: '0', max: '100', step: '0.5', value: settings.taxReserveRate ?? 15 }) +
+      field('commissionRate', 'Provider commission pool (%)', 'number', { min: '0', max: '100', step: '0.5', value: settings.commissionRate ?? 18 }) +
+      '<p class="field-help full">Opening balances anchor Cash Drawer &amp; Bank Account closing reconciliation. Tax reserve applies to positive operating net; provider commission applies to net patient collections.</p>';
+  } else if (mode === 'goal' || mode === 'edit-goal') {
+    if (!isPracticeOwner()) {
+      showToast('Only a Practice owner can create or edit financial goal targets.');
+      return;
+    }
+    const goal = mode === 'edit-goal'
+      ? (data.accountingGoals || []).find((item) => item.id === recordId)
+      : null;
+    if (mode === 'edit-goal' && !goal) {
+      showToast('This goal could not be found.');
+      return;
+    }
+    document.getElementById('modal-eyebrow').textContent = 'FINANCIAL GOALS & TARGETS';
+    document.getElementById('modal-title').textContent = goal ? 'Set target & edit goal' : 'Create financial goal';
+    submitButton.textContent = goal ? 'Save target' : 'Save goal';
+    formFields.innerHTML = field('name', 'Goal name', 'text', { full: true, value: goal?.name, placeholder: 'e.g. Clinic savings, equipment loan, insurance reserve' }) +
+      field('type', 'Goal type', 'select', { options: GOAL_TYPES.map((value) => ({ value, label: value, selected: (goal?.type || 'Savings') === value })) }) +
+      field('targetAmount', 'Target amount to reach ($)', 'number', { min: '1', step: '0.01', value: goal?.targetAmount ?? '' }) +
+      field('openingAmount', 'Starting / prior balance ($)', 'number', { required: false, min: '0', step: '0.01', value: goal?.openingAmount ?? 0 }) +
+      field('monthlyTarget', 'Monthly planned allocation ($)', 'number', { required: false, min: '0', step: '0.01', value: goal?.monthlyTarget ?? '' }) +
+      field('interestRate', 'Loan interest rate (% APR)', 'number', { required: false, min: '0', max: '100', step: '0.1', value: goal?.interestRate ?? 0 }) +
+      field('dueDate', 'Target date (optional)', 'date', { required: false, value: goal?.dueDate || '' }) +
+      field('status', 'Goal status', 'select', { options: ['Active', 'Paused'].map((value) => ({ value, label: value, selected: (goal?.status || 'Active') === value })) }) +
+      field('notes', 'Notes (optional)', 'textarea', { full: true, required: false, rows: 2, value: goal?.notes, placeholder: 'Lender details, policy number, or savings objective' });
+  } else if (mode === 'goal-contribution' || mode === 'goal-withdrawal') {
+    if (!canWriteAccounting()) {
+      showToast(`${activeOperator().role} access is read-only for goal transfers.`);
+      return;
+    }
+    const goal = (data.accountingGoals || []).find((item) => item.id === recordId);
+    if (!goal) {
+      showToast('This goal could not be found.');
+      return;
+    }
+    const remaining = goalRemaining(goal);
+    const contributed = goalContributed(goal);
+    const isWithdraw = mode === 'goal-withdrawal';
+    const defaultDate = accountingMonth !== 'all'
+      ? (accountingMonth === dateKey(today).slice(0, 7) ? dateKey(today) : `${accountingMonth}-01`)
+      : dateKey(today);
+    document.getElementById('modal-eyebrow').textContent = isWithdraw ? 'RESERVE WITHDRAWAL' : 'GOAL ALLOCATION';
+    document.getElementById('modal-title').textContent = `${isWithdraw ? 'Withdraw / payout' : 'Record payment'} · ${goal.name}`;
+    submitButton.textContent = isWithdraw ? 'Save withdrawal' : 'Save contribution';
+    const loanFields = goal.type === 'Loan payment'
+      ? field('principalAmount', 'Principal portion ($)', 'number', { required: false, min: '0', step: '0.01', placeholder: 'Auto-calculated if blank' }) +
+        field('interestAmount', 'Interest portion ($)', 'number', { required: false, min: '0', step: '0.01', placeholder: 'Auto-calculated if blank' }) +
+        `<p id="loan-split-help" class="field-help full">Optional principal vs. interest split (${Number(goal.interestRate || 0)}% APR). If left blank, interest is estimated from remaining balance or counted as principal.</p>`
+      : '';
+    formFields.innerHTML = `<p class="payment-context full">${safe(goal.type)} · Target: <strong>${moneyPrecise(goal.targetAmount)}</strong><br>Funded / principal paid: <strong>${moneyPrecise(contributed)}</strong> · Remaining: <strong>${moneyPrecise(remaining)}</strong></p>` +
+      field('entryType', 'Transaction type', 'select', { options: [{ value: 'contribution', label: 'Contribution / payment', selected: !isWithdraw }, { value: 'withdrawal', label: 'Withdrawal / payout', selected: isWithdraw }] }) +
+      field('amount', 'Amount ($)', 'number', { min: '0.01', step: '0.01', value: isWithdraw ? '' : (goal.monthlyTarget || (remaining > 0 ? remaining : '')) }) +
+      field('date', 'Date', 'date', { value: defaultDate }) +
+      field('method', 'Payment / transfer method', 'select', { options: ['Bank transfer', 'Auto-debit', 'Card', 'Check', 'Cash', 'Other'].map((value) => ({ value, label: value })) }) +
+      loanFields +
+      field('note', 'Note (optional)', 'textarea', { full: true, required: false, rows: 2, placeholder: isWithdraw ? 'e.g. Insurance renewal payout or emergency repair draw' : 'e.g. Monthly loan installment or reserve transfer' });
+  } else if (mode === 'edit-goal-entry') {
+    if (!canWriteAccounting()) {
+      showToast(`${activeOperator().role} access cannot edit goal entries.`);
+      return;
+    }
+    const entry = (data.accountingGoalEntries || []).find((item) => item.id === recordId);
+    const goal = entry ? (data.accountingGoals || []).find((g) => g.id === entry.goalId) : null;
+    if (!entry) {
+      showToast('This goal history entry could not be found.');
+      return;
+    }
+    document.getElementById('modal-eyebrow').textContent = 'EDIT GOAL ENTRY';
+    document.getElementById('modal-title').textContent = `Edit entry · ${goal?.name || 'Financial goal'}`;
+    submitButton.textContent = 'Save changes';
+    const loanFields = goal?.type === 'Loan payment'
+      ? field('principalAmount', 'Principal portion ($)', 'number', { required: false, min: '0', step: '0.01', value: entry.principalAmount ?? '' }) +
+        field('interestAmount', 'Interest portion ($)', 'number', { required: false, min: '0', step: '0.01', value: entry.interestAmount ?? '' }) +
+        '<p id="loan-split-help" class="field-help full">Principal + interest must equal the payment amount when both are specified.</p>'
+      : '';
+    formFields.innerHTML = field('entryType', 'Transaction type', 'select', { options: [{ value: 'contribution', label: 'Contribution / payment', selected: entry.entryType !== 'withdrawal' }, { value: 'withdrawal', label: 'Withdrawal / payout', selected: entry.entryType === 'withdrawal' }] }) +
+      field('amount', 'Amount ($)', 'number', { min: '0.01', step: '0.01', value: entry.amount }) +
+      field('date', 'Date', 'date', { value: entry.date }) +
+      field('method', 'Payment / transfer method', 'select', { options: ['Bank transfer', 'Auto-debit', 'Card', 'Check', 'Cash', 'Other'].map((value) => ({ value, label: value, selected: (entry.method || 'Bank transfer') === value })) }) +
+      loanFields +
+      field('note', 'Note (optional)', 'textarea', { full: true, required: false, rows: 2, value: entry.note });
+  } else if (mode === 'delete-goal-entry') {
+    if (!isPracticeOwner()) {
+      showToast('Only a Practice owner can delete goal history entries.');
+      return;
+    }
+    const entry = (data.accountingGoalEntries || []).find((item) => item.id === recordId);
+    const goal = entry ? (data.accountingGoals || []).find((g) => g.id === entry.goalId) : null;
+    if (!entry) {
+      showToast('This goal history entry could not be found.');
+      return;
+    }
+    document.getElementById('modal-eyebrow').textContent = 'REMOVE GOAL ENTRY';
+    document.getElementById('modal-title').textContent = 'Delete goal history entry';
+    submitButton.textContent = 'Delete entry';
+    formFields.innerHTML = `<p class="payment-context full">Delete ${entry.entryType === 'withdrawal' ? 'withdrawal' : 'contribution'} of <strong>${moneyPrecise(entry.amount)}</strong> on ${safe(formatDate(entry.date, { month: 'short', day: 'numeric', year: 'numeric' }))} from <strong>${safe(goal?.name || 'Goal')}</strong>? Goal progress will recalculate immediately.</p>`;
+  } else if (mode === 'delete-goal') {
+    if (!isPracticeOwner()) {
+      showToast('Only a Practice owner can delete financial goals.');
+      return;
+    }
+    const goal = (data.accountingGoals || []).find((item) => item.id === recordId);
+    if (!goal) {
+      showToast('This goal could not be found.');
+      return;
+    }
+    document.getElementById('modal-eyebrow').textContent = 'REMOVE GOAL';
+    document.getElementById('modal-title').textContent = 'Delete financial goal';
+    submitButton.textContent = 'Delete goal';
+    formFields.innerHTML = `<p class="payment-context full">Remove <strong>${safe(goal.name)}</strong> (${moneyPrecise(goal.targetAmount)} target)? Existing contribution history rows will be removed and logged in the accounting audit.</p>`;
   } else {
     document.getElementById('modal-eyebrow').textContent = 'SCHEDULE';
     document.getElementById('modal-title').textContent = 'Book an appointment';
@@ -2136,6 +3547,7 @@ function openModal(mode, recordId = '') {
   }
   modal.showModal();
   syncHomeVisitFields();
+  syncLoanSplitFields();
   const first = formFields.querySelector('input, select, textarea');
   if (first) first.focus();
 }
@@ -2494,6 +3906,154 @@ document.addEventListener('click', (event) => {
     render();
     return;
   }
+  const accountingTab = event.target.closest('[data-accounting-view]');
+  if (accountingTab) {
+    accountingView = accountingTab.dataset.accountingView;
+    accountingGoalFilterId = '';
+    render();
+    return;
+  }
+  const accountingMonthShift = event.target.closest('[data-accounting-month-shift]');
+  if (accountingMonthShift && accountingMonth !== 'all') {
+    accountingMonth = shiftMonthKey(accountingMonth, Number(accountingMonthShift.dataset.accountingMonthShift));
+    render();
+    return;
+  }
+  if (event.target.closest('[data-accounting-month-reset]')) {
+    accountingMonth = dateKey(today).slice(0, 7);
+    render();
+    return;
+  }
+  const drillButton = event.target.closest('[data-accounting-drill]');
+  if (drillButton) {
+    const key = drillButton.dataset.accountingDrill;
+    accountingInspectRow = accountingInspectRow === key ? '' : key;
+    render();
+    return;
+  }
+  if (event.target.closest('[data-accounting-filter-pending]')) {
+    accountingView = 'expenses';
+    accountingExpenseStatus = 'Pending';
+    render();
+    return;
+  }
+  const inspectMonth = event.target.closest('[data-accounting-inspect-month]');
+  if (inspectMonth) {
+    accountingMonth = inspectMonth.dataset.accountingInspectMonth;
+    accountingView = 'overview';
+    render();
+    return;
+  }
+  const expenseReceipts = event.target.closest('[data-accounting-expense-receipts]');
+  if (expenseReceipts) {
+    openModal('view-receipts', expenseReceipts.dataset.accountingExpenseReceipts);
+    return;
+  }
+  const expenseEdit = event.target.closest('[data-accounting-expense-edit]');
+  if (expenseEdit) {
+    openModal('edit-expense', expenseEdit.dataset.accountingExpenseEdit);
+    return;
+  }
+  const expensePay = event.target.closest('[data-accounting-expense-pay]');
+  if (expensePay) {
+    if (!canWriteAccounting()) {
+      showToast(`${activeOperator().role} access is read-only for expense payments.`);
+      return;
+    }
+    const expense = (data.accountingExpenses || []).find((item) => item.id === expensePay.dataset.accountingExpensePay);
+    if (expense) {
+      expense.status = 'Paid';
+      auditAccounting('Expense marked paid', 'Expense', expense.id, `${expense.title} · ${moneyPrecise(expense.amount)}`);
+      if (saveData('expense')) {
+        render();
+        showToast(`${expense.title} marked paid.`);
+      }
+    }
+    return;
+  }
+  const expenseDuplicate = event.target.closest('[data-accounting-expense-duplicate]');
+  if (expenseDuplicate) {
+    if (!canWriteAccounting()) {
+      showToast(`${activeOperator().role} access cannot copy expenses.`);
+      return;
+    }
+    const source = (data.accountingExpenses || []).find((item) => item.id === expenseDuplicate.dataset.accountingExpenseDuplicate);
+    if (source) {
+      const targetDate = dateKey(today);
+      const operator = activeOperator();
+      const copy = {
+        ...source,
+        id: `exp-${Date.now()}`,
+        date: targetDate,
+        dueDate: targetDate,
+        status: 'Paid',
+        receipts: [],
+        createdBy: operator.name,
+        createdByRole: operator.role
+      };
+      data.accountingExpenses.unshift(copy);
+      auditAccounting('Expense copied to current month', 'Expense', copy.id, `${copy.title} · ${copy.category} · ${moneyPrecise(copy.amount)}`, targetDate);
+      if (saveData('expense')) {
+        accountingMonth = monthKeyOf(targetDate);
+        render();
+        showToast(`Copied "${copy.title}" to ${formatMonthLabel(accountingMonth)}.`);
+      }
+    }
+    return;
+  }
+  const expenseDelete = event.target.closest('[data-accounting-expense-delete]');
+  if (expenseDelete) {
+    openModal('delete-expense', expenseDelete.dataset.accountingExpenseDelete);
+    return;
+  }
+  const goalContribute = event.target.closest('[data-accounting-goal-contribute]');
+  if (goalContribute) {
+    openModal('goal-contribution', goalContribute.dataset.accountingGoalContribute);
+    return;
+  }
+  const goalWithdraw = event.target.closest('[data-accounting-goal-withdraw]');
+  if (goalWithdraw) {
+    openModal('goal-withdrawal', goalWithdraw.dataset.accountingGoalWithdraw);
+    return;
+  }
+  const goalEdit = event.target.closest('[data-accounting-goal-edit]');
+  if (goalEdit) {
+    openModal('edit-goal', goalEdit.dataset.accountingGoalEdit);
+    return;
+  }
+  const goalHistory = event.target.closest('[data-accounting-goal-history]');
+  if (goalHistory) {
+    accountingGoalFilterId = goalHistory.dataset.accountingGoalHistory;
+    accountingView = 'goals';
+    render();
+    return;
+  }
+  const goalEntryEdit = event.target.closest('[data-accounting-goal-entry-edit]');
+  if (goalEntryEdit) {
+    openModal('edit-goal-entry', goalEntryEdit.dataset.accountingGoalEntryEdit);
+    return;
+  }
+  const goalEntryDelete = event.target.closest('[data-accounting-goal-entry-delete]');
+  if (goalEntryDelete) {
+    openModal('delete-goal-entry', goalEntryDelete.dataset.accountingGoalEntryDelete);
+    return;
+  }
+  const goalDelete = event.target.closest('[data-accounting-goal-delete]');
+  if (goalDelete) {
+    openModal('delete-goal', goalDelete.dataset.accountingGoalDelete);
+    return;
+  }
+  const switchOperator = event.target.closest('[data-switch-operator]');
+  if (switchOperator) {
+    const member = (data.staff || []).find((m) => m.id === switchOperator.dataset.switchOperator);
+    if (member) {
+      data.accountingOperatorId = member.id;
+      saveData();
+      render();
+      showToast(`Active operator: ${member.name} (${member.role}).`);
+    }
+    return;
+  }
   const inventoryTab = event.target.closest('[data-inventory-view]');
   if (inventoryTab) {
     inventoryView = inventoryTab.dataset.inventoryView;
@@ -2748,6 +4308,37 @@ document.addEventListener('click', (event) => {
         const item = data.inventory.find((product) => product.id === entry.productId);
         return [entry.date, item?.name, item?.sku, entry.type, entry.quantityDelta, entry.balanceAfter, entry.reference, entry.lotNumber, entry.expiryDate, entry.note];
       }));
+    if (action.dataset.action === 'add-expense') openModal('expense');
+    if (action.dataset.action === 'add-goal') openModal('goal');
+    if (action.dataset.action === 'generate-recurring') {
+      generateRecurringExpensesForMonth(accountingMonth);
+      return;
+    }
+    if (action.dataset.action === 'edit-budgets') openModal('accounting-budgets');
+    if (action.dataset.action === 'edit-accounting-settings') openModal('accounting-settings');
+    if (action.dataset.action === 'print-accounting') {
+      printAccountingStatement(accountingMonth);
+      return;
+    }
+    if (action.dataset.action === 'export-expenses') downloadCsv(`meba-expenses-${accountingMonth}.csv`,
+      ['Date', 'Due date', 'Month', 'Title', 'Category', 'Vendor', 'Frequency', 'Method', 'Status', 'Receipts', 'Amount', 'Notes'],
+      computeAccountingSummary(accountingMonth).expenses.map((exp) => [
+        exp.date, exp.dueDate || exp.date, formatMonthLabel(monthKeyOf(exp.date)), exp.title, exp.category,
+        exp.vendor || '', exp.recurring || 'One-time', exp.method || '', exp.status || 'Paid',
+        Array.isArray(exp.receipts) ? exp.receipts.length : 0, exp.amount, exp.notes || ''
+      ]));
+    if (action.dataset.action === 'export-monthly-accounting') downloadCsv('meba-monthly-accounting.csv',
+      ['Month', 'Billed', 'Patient collections', 'Collection %', 'Operational expenses', 'Paid expenses', 'Pending expenses', 'Goal transfers', 'Supplier payments', 'Operating net', 'Net surplus'],
+      buildMonthlyAccountingHistory().map((m) => [
+        m.label, m.billed, m.collected, `${m.collectionRate}%`, m.totalExpenses,
+        m.paidExpenses, m.pendingExpenses, m.goalContrib, m.supplierPaid, m.operatingNet, m.netAfterGoals
+      ]));
+    if (action.dataset.action === 'export-accounting-ledger') downloadCsv(`meba-accounting-ledger-${accountingMonth}.csv`,
+      ['Date', 'Month', 'Type', 'Category', 'Description', 'Operator', 'Amount impact', 'Status'],
+      buildAccountingLedger(accountingMonth, accountingLedgerType, accountingSearch).map((entry) => [
+        entry.date, entry.month, entry.type, entry.category, entry.description,
+        entry.actor || '', fromCents(entry.impactCents), entry.status
+      ]));
     if (action.dataset.action === 'export-report') {
       const report = buildPeriodReport(reportPeriod, reportEndDate);
       const outstanding = data.invoices.reduce((sum, item) => sum + invoiceBalance(item), 0);
@@ -2844,6 +4435,22 @@ document.addEventListener('input', (event) => {
     search.focus();
     search.setSelectionRange(cursor, cursor);
   }
+  if (event.target.id === 'accounting-search') {
+    const cursor = event.target.selectionStart;
+    accountingSearch = event.target.value;
+    render();
+    const search = document.getElementById('accounting-search');
+    search.focus();
+    search.setSelectionRange(cursor, cursor);
+  }
+  if (event.target.classList.contains('accounting-calc-input')) {
+    const val = Math.max(0, Number(event.target.value) || 0);
+    if (event.target.dataset.calcField === 'income') accountingCalcExtraIncome = val;
+    if (event.target.dataset.calcField === 'expense') accountingCalcExtraExpense = val;
+    if (event.target.dataset.calcField === 'goal') accountingCalcExtraGoal = val;
+    const output = document.getElementById('accounting-calc-output');
+    if (output) output.innerHTML = accountingCalculatorSummaryHtml(computeAccountingSummary(accountingMonth));
+  }
   if (modalMode === 'invoice' || modalMode === 'edit-invoice') {
     if (event.target.closest('.invoice-line-editor')) updateInvoiceDraftPreview();
   }
@@ -2858,9 +4465,24 @@ document.addEventListener('change', (event) => {
   if (event.target.id === 'billing-date-from') billingDateFrom = event.target.value;
   if (event.target.id === 'billing-date-to') billingDateTo = event.target.value;
   if (event.target.id === 'billing-sort') billingSort = event.target.value;
+  if (event.target.id === 'accounting-month-filter') accountingMonth = event.target.value;
+  if (event.target.id === 'accounting-category-filter') accountingExpenseCategory = event.target.value;
+  if (event.target.id === 'accounting-status-filter') accountingExpenseStatus = event.target.value;
+  if (event.target.id === 'accounting-ledger-type') accountingLedgerType = event.target.value;
   if (event.target.id === 'status-filter' || event.target.id === 'patient-filter') render();
   if (event.target.id === 'report-period' || event.target.id === 'report-end-date') render();
   if (['billing-status-filter', 'billing-date-from', 'billing-date-to', 'billing-sort'].includes(event.target.id)) render();
+  if (['accounting-month-filter', 'accounting-category-filter', 'accounting-status-filter', 'accounting-ledger-type'].includes(event.target.id)) render();
+  if (event.target.id === 'operator-select') {
+    const member = (data.staff || []).find((m) => m.id === event.target.value);
+    if (member) {
+      data.accountingOperatorId = member.id;
+      saveData();
+      setAccountDropdownOpen(false);
+      render();
+      showToast(`Active operator: ${member.name} (${member.role}).`);
+    }
+  }
   if (event.target.id === 'tooth-status') {
     const saveButton = document.querySelector('[data-action="save-tooth-status"]');
     if (saveButton) saveButton.disabled = !activeTooth;
@@ -2869,6 +4491,7 @@ document.addEventListener('change', (event) => {
 
 formFields.addEventListener('change', (event) => {
   if (['field-visitType', 'field-date', 'field-time'].includes(event.target.id)) syncHomeVisitFields();
+  if (event.target.id === 'field-entryType') syncLoanSplitFields();
   if (event.target.id === 'field-productId' && modalMode === 'purchase') {
     const product = data.inventory.find((item) => item.id === event.target.value);
     if (product) {
@@ -3467,11 +5090,272 @@ document.getElementById('entry-form').addEventListener('submit', async (event) =
       });
     }
     activePage = 'appointments';
+  } else if (modalMode === 'expense' || modalMode === 'edit-expense') {
+    if (!canWriteAccounting()) return showFormError(`${activeOperator().role} access is read-only for operational expenses.`);
+    const title = values.title.trim();
+    const amountValue = Number(values.amount);
+    const amountCents = toCents(amountValue);
+    if (!title) return showFormError('Enter a description for this expense.');
+    if (!Number.isFinite(amountValue) || amountCents <= 0) return showFormError('Enter an expense amount greater than $0.');
+    if (!values.date) return showFormError('Choose an expense date.');
+    const dueDate = values.dueDate || values.date;
+    const receiptInput = document.getElementById('field-receiptFiles');
+    const receiptFiles = receiptInput ? Array.from(receiptInput.files) : [];
+    const maxBytes = 15 * 1024 * 1024;
+    if (receiptFiles.some((file) => (!file.type.startsWith('image/') && file.type !== 'application/pdf') || file.size > maxBytes)) {
+      return showFormError('Receipts must be images or PDFs under 15 MB each.');
+    }
+    const uploadedReceipts = receiptFiles.map((file, index) => ({
+      id: `rec-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 7)}`,
+      name: file.name,
+      mime: file.type || 'application/octet-stream',
+      size: file.size,
+      uploadedAt: dateKey(today)
+    }));
+    if (receiptFiles.length) {
+      const submitBtn = document.getElementById('form-submit');
+      submitBtn.disabled = true;
+      try {
+        await storeImagingFiles(receiptFiles.map((file, index) => ({
+          id: uploadedReceipts[index].id,
+          name: file.name,
+          size: file.size,
+          type: uploadedReceipts[index].mime,
+          lastModified: file.lastModified,
+          blob: file
+        })));
+        storedImagingFileIds = uploadedReceipts.map((r) => r.id);
+      } catch (error) {
+        console.error('Unable to store receipt files in this browser.', error);
+        return showFormError('Could not save receipt attachments in browser storage.');
+      } finally {
+        submitBtn.disabled = false;
+      }
+    }
+    const amount = fromCents(amountCents);
+    const operator = activeOperator();
+    data.accountingExpenses = Array.isArray(data.accountingExpenses) ? data.accountingExpenses : [];
+    if (modalMode === 'edit-expense') {
+      const expense = data.accountingExpenses.find((item) => item.id === modalRecordId);
+      if (!expense) return showFormError('This expense record could not be found.');
+      const existingReceipts = Array.isArray(expense.receipts) ? expense.receipts : [];
+      const removedIds = existingReceipts.filter((rec) => values[`removeReceipt-${rec.id}`]).map((rec) => rec.id);
+      const keptReceipts = existingReceipts.filter((rec) => !removedIds.includes(rec.id));
+      Object.assign(expense, {
+        title, category: values.category, amount, date: values.date, dueDate,
+        status: values.status, vendor: values.vendor.trim(),
+        method: values.method, recurring: values.recurring || 'One-time', notes: values.notes.trim(),
+        receipts: [...keptReceipts, ...uploadedReceipts]
+      });
+      if (removedIds.length) void deleteImagingFiles(removedIds).catch(() => {});
+      auditAccounting('Expense updated', 'Expense', expense.id, `${title} · ${values.category} · ${moneyPrecise(amount)} (${values.status})`, values.date);
+    } else {
+      const newExpense = {
+        id: `exp-${Date.now()}`, title, category: values.category, amount, date: values.date, dueDate,
+        status: values.status, vendor: values.vendor.trim(),
+        method: values.method, recurring: values.recurring || 'One-time', notes: values.notes.trim(),
+        receipts: uploadedReceipts,
+        createdBy: operator.name,
+        createdByRole: operator.role
+      };
+      data.accountingExpenses.unshift(newExpense);
+      auditAccounting('Expense recorded', 'Expense', newExpense.id, `${title} · ${values.category} · ${moneyPrecise(amount)} (${values.status})`, values.date);
+    }
+    accountingMonth = monthKeyOf(values.date);
+    activePage = 'accounting';
+    accountingView = 'expenses';
+  } else if (modalMode === 'delete-expense') {
+    if (!isPracticeOwner()) return showFormError('Only a Practice owner can delete expense records.');
+    data.accountingExpenses = data.accountingExpenses || [];
+    const index = data.accountingExpenses.findIndex((item) => item.id === modalRecordId);
+    if (index === -1) return showFormError('This expense record could not be found.');
+    const [removed] = data.accountingExpenses.splice(index, 1);
+    const removedReceipts = Array.isArray(removed.receipts) ? removed.receipts.map((r) => r.id) : [];
+    if (removedReceipts.length) void deleteImagingFiles(removedReceipts).catch(() => {});
+    auditAccounting('Expense removed', 'Expense', removed.id, `${removed.title} · ${removed.category} · ${moneyPrecise(removed.amount)}`, removed.date);
+    activePage = 'accounting';
+    accountingView = 'expenses';
+  } else if (modalMode === 'accounting-budgets') {
+    if (!isPracticeOwner()) return showFormError('Only a Practice owner can update category budgets.');
+    const nextBudgets = { ...DEFAULT_EXPENSE_BUDGETS };
+    for (let idx = 0; idx < EXPENSE_CATEGORIES.length; idx += 1) {
+      const cat = EXPENSE_CATEGORIES[idx];
+      const val = Number(values[`budget_${idx}`]);
+      if (!Number.isFinite(val) || val < 0) return showFormError(`Enter a valid non-negative budget for ${cat}.`);
+      nextBudgets[cat] = fromCents(toCents(val));
+    }
+    data.accountingBudgets = nextBudgets;
+    auditAccounting('Category budgets updated', 'Budget', 'all', 'Updated monthly operational expense budgets across all categories');
+    activePage = 'accounting';
+    accountingView = 'overview';
+  } else if (modalMode === 'accounting-settings') {
+    if (!isPracticeOwner()) return showFormError('Only a Practice owner can update opening balances and rates.');
+    const openingCash = Number(values.openingCash);
+    const openingBank = Number(values.openingBank);
+    const taxReserveRate = Number(values.taxReserveRate);
+    const commissionRate = Number(values.commissionRate);
+    if (!Number.isFinite(openingCash) || !Number.isFinite(openingBank)) return showFormError('Enter valid numeric opening balances.');
+    if (!Number.isFinite(taxReserveRate) || taxReserveRate < 0 || taxReserveRate > 100) return showFormError('Tax reserve rate must be between 0% and 100%.');
+    if (!Number.isFinite(commissionRate) || commissionRate < 0 || commissionRate > 100) return showFormError('Commission rate must be between 0% and 100%.');
+    data.accountingSettings = {
+      openingCash: fromCents(toCents(openingCash)),
+      openingBank: fromCents(toCents(openingBank)),
+      taxReserveRate,
+      commissionRate
+    };
+    auditAccounting('Balances & reserve rates updated', 'Settings', 'accounting', `Cash ${moneyPrecise(data.accountingSettings.openingCash)} · Bank ${moneyPrecise(data.accountingSettings.openingBank)} · Tax ${taxReserveRate}% · Commission ${commissionRate}%`);
+    activePage = 'accounting';
+    accountingView = 'overview';
+  } else if (modalMode === 'goal' || modalMode === 'edit-goal') {
+    if (!isPracticeOwner()) return showFormError('Only a Practice owner can create or edit financial goal targets.');
+    const name = values.name.trim();
+    const targetValue = Number(values.targetAmount);
+    const targetCents = toCents(targetValue);
+    const openingValue = Number(values.openingAmount || 0);
+    const monthlyValue = values.monthlyTarget === '' ? 0 : Number(values.monthlyTarget);
+    const interestRate = values.interestRate === '' ? 0 : Number(values.interestRate);
+    if (!name) return showFormError('Enter a name for this goal or reserve.');
+    if (!Number.isFinite(targetValue) || targetCents <= 0) return showFormError('Set a target amount greater than $0.');
+    if (!Number.isFinite(openingValue) || openingValue < 0) return showFormError('Starting balance must be $0 or more.');
+    if (!Number.isFinite(monthlyValue) || monthlyValue < 0) return showFormError('Monthly plan must be $0 or more.');
+    if (!Number.isFinite(interestRate) || interestRate < 0 || interestRate > 100) return showFormError('Loan interest APR must be between 0% and 100%.');
+    const targetAmount = fromCents(targetCents);
+    const openingAmount = fromCents(toCents(openingValue));
+    const monthlyTarget = fromCents(toCents(monthlyValue));
+    data.accountingGoals = Array.isArray(data.accountingGoals) ? data.accountingGoals : [];
+    if (modalMode === 'edit-goal') {
+      const goal = data.accountingGoals.find((item) => item.id === modalRecordId);
+      if (!goal) return showFormError('This goal could not be found.');
+      const previousTarget = goal.targetAmount;
+      Object.assign(goal, {
+        name, type: values.type, targetAmount, openingAmount, monthlyTarget, interestRate,
+        dueDate: values.dueDate || '', status: values.status, notes: values.notes.trim()
+      });
+      auditAccounting('Goal target updated', 'Goal', goal.id, `${name} (${values.type}) · target ${moneyPrecise(previousTarget)} → ${moneyPrecise(targetAmount)}`);
+    } else {
+      const newGoal = {
+        id: `goal-${Date.now()}`, name, type: values.type, targetAmount, openingAmount,
+        monthlyTarget, interestRate, dueDate: values.dueDate || '', status: values.status, notes: values.notes.trim()
+      };
+      data.accountingGoals.unshift(newGoal);
+      auditAccounting('Goal created', 'Goal', newGoal.id, `${name} (${values.type}) · target ${moneyPrecise(targetAmount)}`);
+    }
+    activePage = 'accounting';
+    accountingView = 'goals';
+  } else if (modalMode === 'goal-contribution' || modalMode === 'goal-withdrawal' || modalMode === 'edit-goal-entry') {
+    if (!canWriteAccounting()) return showFormError(`${activeOperator().role} access is read-only for goal entries.`);
+    const isEditingEntry = modalMode === 'edit-goal-entry';
+    const existingEntry = isEditingEntry ? (data.accountingGoalEntries || []).find((e) => e.id === modalRecordId) : null;
+    if (isEditingEntry && !existingEntry) return showFormError('This goal history entry could not be found.');
+    const goal = (data.accountingGoals || []).find((item) => item.id === (existingEntry ? existingEntry.goalId : modalRecordId));
+    if (!goal) return showFormError('This goal could not be found.');
+    const entryType = values.entryType === 'withdrawal' ? 'withdrawal' : 'contribution';
+    const amountValue = Number(values.amount);
+    const amountCents = toCents(amountValue);
+    if (!Number.isFinite(amountValue) || amountCents <= 0) return showFormError('Enter an amount greater than $0.');
+    if (!values.date) return showFormError('Choose a transaction date.');
+    const amount = fromCents(amountCents);
+    let principalAmount;
+    let interestAmount;
+    if (entryType === 'contribution' && goal.type === 'Loan payment') {
+      const pBlank = values.principalAmount === undefined || values.principalAmount === '';
+      const iBlank = values.interestAmount === undefined || values.interestAmount === '';
+      if (pBlank && iBlank) {
+        const remainingPrincipal = goalRemaining(goal);
+        const monthlyRate = Number(goal.interestRate || 0) / 100 / 12;
+        const estInterestCents = monthlyRate > 0 ? Math.min(amountCents, Math.round(toCents(remainingPrincipal) * monthlyRate)) : 0;
+        interestAmount = fromCents(estInterestCents);
+        principalAmount = fromCents(amountCents - estInterestCents);
+      } else {
+        const pVal = pBlank ? 0 : Number(values.principalAmount);
+        const iVal = iBlank ? 0 : Number(values.interestAmount);
+        if (!Number.isFinite(pVal) || pVal < 0 || !Number.isFinite(iVal) || iVal < 0) {
+          return showFormError('Principal and interest portions must be $0 or more.');
+        }
+        if (!pBlank && iBlank) {
+          if (toCents(pVal) > amountCents) return showFormError('Principal portion cannot exceed total payment amount.');
+          principalAmount = fromCents(toCents(pVal));
+          interestAmount = fromCents(amountCents - toCents(pVal));
+        } else if (pBlank && !iBlank) {
+          if (toCents(iVal) > amountCents) return showFormError('Interest portion cannot exceed total payment amount.');
+          interestAmount = fromCents(toCents(iVal));
+          principalAmount = fromCents(amountCents - toCents(iVal));
+        } else {
+          if (toCents(pVal) + toCents(iVal) !== amountCents) {
+            return showFormError('Principal + interest must equal the total payment amount.');
+          }
+          principalAmount = fromCents(toCents(pVal));
+          interestAmount = fromCents(toCents(iVal));
+        }
+      }
+    }
+    const operator = activeOperator();
+    data.accountingGoalEntries = Array.isArray(data.accountingGoalEntries) ? data.accountingGoalEntries : [];
+    const splitDetails = entryType === 'contribution' && goal.type === 'Loan payment' && principalAmount !== undefined
+      ? ` (${moneyPrecise(principalAmount)} principal + ${moneyPrecise(interestAmount || 0)} interest)`
+      : '';
+    if (isEditingEntry) {
+      Object.assign(existingEntry, {
+        entryType, date: values.date, amount,
+        principalAmount, interestAmount,
+        method: values.method, note: values.note.trim(),
+        actorName: operator.name, actorRole: operator.role
+      });
+      auditAccounting('Goal entry updated', 'Goal', goal.id, `${goal.name} · ${entryType} ${moneyPrecise(amount)}${splitDetails}`, values.date);
+    } else {
+      data.accountingGoalEntries.unshift({
+        id: `ge-${Date.now()}`, goalId: goal.id, entryType, date: values.date,
+        amount, principalAmount, interestAmount, method: values.method, note: values.note.trim(),
+        actorName: operator.name, actorRole: operator.role
+      });
+      auditAccounting(
+        entryType === 'withdrawal' ? 'Goal withdrawal recorded' : 'Goal contribution recorded',
+        'Goal',
+        goal.id,
+        `${goal.name} · ${moneyPrecise(amount)}${splitDetails} (${moneyPrecise(goalContributed(goal))} / ${moneyPrecise(goal.targetAmount)})`,
+        values.date
+      );
+    }
+    accountingMonth = monthKeyOf(values.date);
+    activePage = 'accounting';
+    accountingView = 'goals';
+  } else if (modalMode === 'delete-goal-entry') {
+    if (!isPracticeOwner()) return showFormError('Only a Practice owner can delete goal history entries.');
+    data.accountingGoalEntries = data.accountingGoalEntries || [];
+    const index = data.accountingGoalEntries.findIndex((item) => item.id === modalRecordId);
+    if (index === -1) return showFormError('This goal history entry could not be found.');
+    const [removed] = data.accountingGoalEntries.splice(index, 1);
+    const goal = (data.accountingGoals || []).find((g) => g.id === removed.goalId);
+    auditAccounting('Goal entry deleted', 'Goal', removed.goalId, `${goal?.name || 'Goal'} · removed ${removed.entryType || 'contribution'} of ${moneyPrecise(removed.amount)}`, removed.date);
+    activePage = 'accounting';
+    accountingView = 'goals';
+  } else if (modalMode === 'delete-goal') {
+    if (!isPracticeOwner()) return showFormError('Only a Practice owner can delete financial goals.');
+    data.accountingGoals = data.accountingGoals || [];
+    const index = data.accountingGoals.findIndex((item) => item.id === modalRecordId);
+    if (index === -1) return showFormError('This goal could not be found.');
+    const [removed] = data.accountingGoals.splice(index, 1);
+    data.accountingGoalEntries = (data.accountingGoalEntries || []).filter((entry) => entry.goalId !== removed.id);
+    auditAccounting('Goal removed', 'Goal', removed.id, `${removed.name} (${moneyPrecise(removed.targetAmount)} target)`);
+    if (accountingGoalFilterId === removed.id) accountingGoalFilterId = '';
+    activePage = 'accounting';
+    accountingView = 'goals';
   } else {
     return showFormError('This form action is not available.');
   }
   const returnToInventoryModal = modalMode === 'edit-supply' && inventoryEditReturnToModal;
-  if (!saveData()) {
+  const syncScope = (modalMode === 'expense' || modalMode === 'edit-expense' || modalMode === 'delete-expense')
+    ? 'expense'
+    : modalMode === 'accounting-budgets'
+      ? 'budgets'
+      : modalMode === 'accounting-settings'
+        ? 'settings'
+        : modalMode === 'delete-goal'
+          ? 'delete-goal'
+          : (modalMode === 'goal' || modalMode === 'edit-goal' || modalMode === 'goal-contribution' || modalMode === 'goal-withdrawal' || modalMode === 'edit-goal-entry' || modalMode === 'delete-goal-entry')
+            ? 'goal'
+            : '';
+  if (!saveData(syncScope)) {
     if (storedImagingFileIds.length) {
       const fileIds = new Set(storedImagingFileIds);
       const failedRecordIndex = data.imaging.findIndex((image) =>
@@ -3481,8 +5365,8 @@ document.getElementById('entry-form').addEventListener('submit', async (event) =
       try {
         await deleteImagingFiles(storedImagingFileIds);
       } catch (error) {
-        console.error('Unable to clean up imaging files after the record failed to save.', error);
-        showFormError('The imaging record could not be saved, and some uploaded files may remain in browser storage.');
+        console.error('Unable to clean up uploaded files after the record failed to save.', error);
+        showFormError('The record could not be saved, and some uploaded files may remain in browser storage.');
       }
     }
     return;
@@ -3493,7 +5377,9 @@ document.getElementById('entry-form').addEventListener('submit', async (event) =
   if (returnToInventoryModal) openModal('inventory-item', String(activeInventoryIndex));
   showToast(modalMode === 'reschedule-appointment' || modalMode === 'postpone-appointment'
     ? 'Schedule updated. No patient message was sent (demo).'
-    : 'Saved in this browser.');
+    : syncScope
+      ? 'Saved and synced with practice database.'
+      : 'Saved in this browser.');
 });
 
 function setSidebarOpen(open) {
@@ -3539,14 +5425,15 @@ const OPTIONAL_HEADERS = new Set([
   'LAST UNIT COST', 'TERMS', 'PRODUCTS', 'ISSUED', 'DUE DATE', 'CHARGED', 'PAID', 'TOTAL CHARGED',
   'TOTAL PAID', 'NEXT DUE', 'BILL DATE', 'RECEIVED', 'BILL TOTAL', 'METHOD', 'METHOD / NOTE',
   'REFERENCE', 'LOT / EXPIRY', 'NOTES', 'LOT', 'EXAMPLE ACCESS', 'SERVICE', 'NEXT VISIT',
-  'ESTIMATE', 'SUPPLIER', 'EVENT', 'RECORD'
+  'ESTIMATE', 'SUPPLIER', 'EVENT', 'RECORD', 'FREQUENCY', 'BILLED', 'SUPPLIERS', 'GOALS',
+  'CATEGORY / SOURCE', 'METHOD & RECEIPT', 'ENTRY TYPE'
 ]);
-const KEEP_HEADER = /STATUS|STAGE|OWED|ON HAND|AMOUNT|ACTION|CHART|BALANCE/;
-const WRAP_HEADER = new Set(['NOTES', 'DETAILS', 'PROCEDURE', 'PATIENT & SERVICE', 'EXAMPLE ACCESS', 'METHOD / NOTE', 'RECORD', 'SERVICE']);
+const KEEP_HEADER = /STATUS|STAGE|OWED|ON HAND|AMOUNT|ACTION|CHART|BALANCE|COLLECTED|EXPENSES|NET SURPLUS|IMPACT/;
+const WRAP_HEADER = new Set(['NOTES', 'DETAILS', 'PROCEDURE', 'PATIENT & SERVICE', 'EXAMPLE ACCESS', 'METHOD / NOTE', 'RECORD', 'SERVICE', 'EXPENSE & PAYEE', 'NOTES & BREAKDOWN', 'DETAILS & OPERATOR']);
 
 function primaryAction(buttons) {
-  return buttons.find((button) => button.hasAttribute('data-appointment-status') || button.hasAttribute('data-plan-status') || button.hasAttribute('data-invoice') || button.hasAttribute('data-account-pay') || button.dataset.action === 'pay-purchase')
-    || buttons.find((button) => button.dataset.action === 'receive-purchase' || button.hasAttribute('data-open-chart') || button.hasAttribute('data-account-open') || button.hasAttribute('data-inventory-open-page') || button.hasAttribute('data-invoice-open-page'))
+  return buttons.find((button) => button.hasAttribute('data-appointment-status') || button.hasAttribute('data-plan-status') || button.hasAttribute('data-invoice') || button.hasAttribute('data-account-pay') || button.dataset.action === 'pay-purchase' || button.hasAttribute('data-accounting-expense-pay'))
+    || buttons.find((button) => button.dataset.action === 'receive-purchase' || button.hasAttribute('data-open-chart') || button.hasAttribute('data-account-open') || button.hasAttribute('data-inventory-open-page') || button.hasAttribute('data-invoice-open-page') || button.hasAttribute('data-accounting-inspect-month'))
     || buttons[0];
 }
 
@@ -3660,6 +5547,9 @@ if (isDrawerNav()) document.getElementById('sidebar')?.setAttribute('inert', '')
 modal.addEventListener('click', (event) => {
   if (event.target === modal) modal.close();
 });
+modal.addEventListener('close', () => {
+  clearReceiptPreviewUrls();
+});
 
 function downloadCsv(filename, headers, rows) {
   const csv = [headers, ...rows].map((row) => row.map((value) => `"${String(value ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
@@ -3677,6 +5567,7 @@ data = loadData();
 profile = loadProfile();
 preferences = loadPreferences();
 render();
+void syncAccountingFromServer();
 window.setInterval(() => {
   const currentDate = dateKey(new Date());
   if (currentDate !== dateKey(today)) {

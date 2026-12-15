@@ -20,6 +20,7 @@ export const CLINIC_SHELL = `
       <button type="button" class="nav-item" data-page="prescriptions"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="8" y="3.5" width="8" height="17" rx="4"/><path d="M8 12h8"/></svg></span>Prescriptions<span class="nav-count" id="nav-prescription-count">0</span></button>
       <p class="nav-label nav-label-spaced">Practice</p>
       <button type="button" class="nav-item" data-page="billing"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3.5" y="6" width="17" height="12" rx="2.2"/><path d="M3.5 10h17M7 14.2h4"/></svg></span>Billing</button>
+      <button type="button" class="nav-item" data-page="accounting"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4.5" y="3.5" width="15" height="17" rx="2.2"/><path d="M8 7.5h8M8 11.5h2M12 11.5h4M8 15.5h2M12 15.5h4"/></svg></span>Accounting</button>
       <button type="button" class="nav-item" data-page="inventory"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 8.2 12 4.5l8 3.7-8 3.6-8-3.6z"/><path d="M12 11.8v7.7M4 8.2v7.2l8 3.6 8-3.6V8.2"/></svg></span>Inventory</button>
       <button type="button" class="nav-item" data-page="reports"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 19V11M12 19V6M19 19v-7"/><path d="M4 19.5h16"/></svg></span>Reports</button>
       <button type="button" class="nav-item" data-page="team"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="9" cy="9" r="2.6"/><path d="M4.6 18.4c.6-2.4 2.2-3.7 4.4-3.7s3.8 1.3 4.4 3.7"/><circle cx="16.4" cy="9.4" r="2"/><path d="M15.6 14.8c1.5.1 2.7.9 3.3 2.4"/></svg></span>Team & access</button>
@@ -48,7 +49,11 @@ export const CLINIC_SHELL = `
           <div class="account-dropdown" id="account-dropdown" hidden role="region" aria-label="Account options">
             <div class="account-dropdown-profile">
               <span class="avatar avatar-plum" data-account-avatar aria-hidden="true">MHP</span>
-              <span><strong data-account-name>Dr. Mebalarisha H Paswet</strong><small data-account-email>mebalarisha.paswet@meba.example</small><small>Practice owner · demo</small></span>
+              <span><strong data-account-name>Dr. Mebalarisha H Paswet</strong><small data-account-email>mebalarisha.paswet@meba.example</small><small data-account-role>Practice owner</small></span>
+            </div>
+            <div class="account-operator-switcher">
+              <label for="operator-select">Active operator &amp; role</label>
+              <select id="operator-select" class="select-control" aria-label="Switch active clinic operator"></select>
             </div>
             <div class="account-dropdown-actions">
               <button type="button" data-page="profile">Profile</button>
