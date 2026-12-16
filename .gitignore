@@ -10,3 +10,7 @@ AGENTS.md
 screenshots/
 attachments/
 *.log
+hostinger/public_html/config.php
+hostinger/public_html/storage/uploads/*
+!hostinger/public_html/storage/uploads/.htaccess
+

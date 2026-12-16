@@ -26,7 +26,7 @@ button, input, select { font: inherit; }
 button { color: inherit; }
 .app-shell { min-height: 100vh; display: flex; }
 
-.sidebar { position: sticky; top: 0; align-self: flex-start; width: 248px; height: 100vh; flex: 0 0 248px; overflow-y: auto; background: #fff; border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 27px 15px 15px; }
+.sidebar { position: sticky; top: 0; align-self: flex-start; width: 248px; height: 100vh; height: 100dvh; flex: 0 0 248px; overflow: hidden; background: #fff; border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 27px 15px 15px; }
 .brand { color: var(--ink); text-decoration: none; display: flex; align-items: center; gap: 10px; padding: 0 11px 26px; }
 .brand-mark { width: 35px; height: 35px; display: grid; place-items: center; border-radius: 8px; background: var(--accent); color: white; font: 800 24px/1 -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif; }
 .brand-name { font: 800 19px/1 -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif; letter-spacing: -.8px; }
@@ -39,13 +39,13 @@ button { color: inherit; }
 .switcher-chevron { margin-left: auto; color: #8289a0; font-size: 15px; }
 .nav-label { color: #858ca3; margin: 0 11px 9px; font-size: 9px; letter-spacing: 1.3px; font-weight: 700; }
 .nav-label-spaced { margin-top: 27px; }
-.main-nav { flex: 1; min-height: 0; }
+.main-nav { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 .nav-item { width: 100%; display: flex; align-items: center; gap: 12px; border: 0; background: transparent; padding: 11px 12px; text-align: left; border-radius: 8px; color: #4f5d7d; margin: 2px 0; cursor: pointer; font-size: 12px; font-weight: 500; transition: background .15s, color .15s; }
 .nav-item:hover { background: #e9e9ee; color: var(--ink); }
 .nav-item.active { background: var(--accent-soft); color: var(--accent-strong); font-weight: 700; }
 .nav-icon { display: inline-grid; place-items: center; width: 17px; font-size: 16px; }
 .nav-count { margin-left: auto; font-size: 10px; color: var(--navy-soft); background: #e5e5ea; padding: 3px 7px; border-radius: 10px; }
-.sidebar-bottom { flex: 0 0 auto; margin-top: auto; padding-top: 24px; }
+.sidebar-bottom { flex: 0 0 auto; margin-top: auto; padding-top: 12px; }
 .profile-button { width: 100%; display: grid; grid-template-columns: 31px minmax(0, 1fr); align-items: center; gap: 9px; border: 0; background: transparent; padding: 10px 4px 0; text-align: left; border-top: 1px solid var(--line); }
 .sign-out-button { grid-column: 1 / -1; width: 100%; border: 1px solid #d1d1d6; border-radius: 7px; background: #fff; color: #596380; padding: 8px 10px; font-size: 11px; font-weight: 600; cursor: pointer; }
 .sign-out-button:hover { border-color: var(--lavender); background: #f2f2f7; color: var(--navy); }

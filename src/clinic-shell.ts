@@ -25,6 +25,9 @@ export const CLINIC_SHELL = `
       <button type="button" class="nav-item" data-page="reports"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 19V11M12 19V6M19 19v-7"/><path d="M4 19.5h16"/></svg></span>Reports</button>
       <button type="button" class="nav-item" data-page="team"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="9" cy="9" r="2.6"/><path d="M4.6 18.4c.6-2.4 2.2-3.7 4.4-3.7s3.8 1.3 4.4 3.7"/><circle cx="16.4" cy="9.4" r="2"/><path d="M15.6 14.8c1.5.1 2.7.9 3.3 2.4"/></svg></span>Team & access</button>
     </nav>
+    <div class="sidebar-bottom">
+      <button type="button" class="sign-out-button" data-action="sign-out">Sign out</button>
+    </div>
   </aside>
   <button type="button" class="sidebar-backdrop" id="sidebar-backdrop" hidden aria-label="Close menu"></button>
   <main class="main-area">
@@ -49,7 +52,7 @@ export const CLINIC_SHELL = `
           <div class="account-dropdown" id="account-dropdown" hidden role="region" aria-label="Account options">
             <div class="account-dropdown-profile">
               <span class="avatar avatar-plum" data-account-avatar aria-hidden="true">MHP</span>
-              <span><strong data-account-name>Dr. Mebalarisha H Paswet</strong><small data-account-email>mebalarisha.paswet@meba.example</small><small data-account-role>Practice owner</small></span>
+              <span><strong data-account-name>Dr. Mebalarisha H Paswet</strong><small data-account-email>clinic@mebadental.com</small><small data-account-role>Practice owner</small></span>
             </div>
             <div class="account-operator-switcher">
               <label for="operator-select">Active operator &amp; role</label>
@@ -66,7 +69,7 @@ export const CLINIC_SHELL = `
       </div>
     </header>
     <section class="page-content" id="page-content" aria-live="polite"></section>
-    <footer class="privacy-note">Demo only. Do not enter real patient information. Data stays in this browser.</footer>
+    <footer class="privacy-note">Meba Dental Clinic · Records synced with practice database.</footer>
   </main>
   <nav class="tabbar" aria-label="Primary">
     <button type="button" class="tabbar-item nav-item active" data-page="overview"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.25"/><path d="M12 3.5v2.2M12 18.3V20.5M3.5 12h2.2M18.3 12H20.5M6 6l1.6 1.6M16.4 16.4 18 18M18 6l-1.6 1.6M7.6 16.4 6 18"/></svg><span>Today</span></button>

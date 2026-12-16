@@ -1,13 +1,23 @@
-const STORAGE_KEY = 'molar-clinic-demo-v1';
+const STORAGE_KEY = 'meba-clinic-v2';
 const PROFILE_STORAGE_KEY = `${STORAGE_KEY}-profile`;
 const PREFERENCES_STORAGE_KEY = `${STORAGE_KEY}-preferences`;
-const IMAGING_DB_NAME = 'molar-clinic-imaging-demo';
+const IMAGING_DB_NAME = 'meba-clinic-files-v2';
 const IMAGING_STORE_NAME = 'files';
 const PRIMARY_PROVIDER = 'Dr. Mebalarisha H Paswet';
-const LEGACY_PRIMARY_PROVIDER = 'Dr. Olivia Chen';
+const API_BASE = (typeof window !== 'undefined' && window.__MEBA_API_BASE__ ? String(window.__MEBA_API_BASE__) : '').replace(/\/$/, '');
+const PHP_AUTH_MODE = Boolean(typeof window !== 'undefined' && window.__MEBA_PHP_AUTH__);
+const PHP_SESSION_USER = (typeof window !== 'undefined' && window.__MEBA_USER__ && typeof window.__MEBA_USER__ === 'object') ? window.__MEBA_USER__ : null;
+const apiUrl = (path) => `${API_BASE}${path}`;
+const apiHeaders = (extra = {}) => {
+  const headers = { ...extra };
+  const csrf = typeof window !== 'undefined' && window.__MEBA_CSRF__ ? String(window.__MEBA_CSRF__) : '';
+  if (csrf) headers['x-csrf-token'] = csrf;
+  return headers;
+};
+
 const DEFAULT_PROFILE = {
-  name: PRIMARY_PROVIDER,
-  email: 'mebalarisha.paswet@meba.example',
+  name: PHP_SESSION_USER?.name || PRIMARY_PROVIDER,
+  email: PHP_SESSION_USER?.email || 'clinic@mebadental.com',
   phone: '',
   photo: ''
 };
@@ -26,11 +36,6 @@ const dateKey = (date) => {
 };
 const addDateDays = (value, days) => {
   const date = new Date(`${value}T12:00:00`);
-  date.setDate(date.getDate() + days);
-  return dateKey(date);
-};
-const shiftDate = (days) => {
-  const date = new Date();
   date.setDate(date.getDate() + days);
   return dateKey(date);
 };
@@ -81,156 +86,107 @@ const auditBilling = (action, recordType, recordId, details) => {
   });
 };
 
-function seedData() {
-  const patients = [
-    { id: 'p1', name: 'Sofia Martinez', email: 'sofia.martinez@email.com', phone: '(415) 555-0182', dob: '1989-04-12', lastVisit: shiftDate(-25), status: 'Active', notes: 'Prefers morning appointments. Latex sensitivity noted.' },
-    { id: 'p2', name: 'Ethan Brooks', email: 'ethan.brooks@email.com', phone: '(415) 555-0116', dob: '1977-11-03', lastVisit: shiftDate(-42), status: 'Active', notes: 'Uses night guard.' },
-    { id: 'p3', name: 'Amara Okafor', email: 'amara.okafor@email.com', phone: '(415) 555-0164', dob: '1995-08-21', lastVisit: shiftDate(-10), status: 'Active', notes: 'New patient. Referred by Sofia Martinez.' },
-    { id: 'p4', name: 'Noah Kim', email: 'noah.kim@email.com', phone: '(415) 555-0148', dob: '2001-02-19', lastVisit: shiftDate(-74), status: 'Recall due', notes: 'Six-month hygiene recall due.' },
-    { id: 'p5', name: 'Isabella Chen', email: 'isabella.chen@email.com', phone: '(415) 555-0130', dob: '1983-06-07', lastVisit: shiftDate(-18), status: 'Active', notes: 'Prefers text reminders.' },
-    { id: 'p6', name: 'Oliver James', email: 'oliver.james@email.com', phone: '(415) 555-0191', dob: '1968-12-14', lastVisit: shiftDate(-91), status: 'Recall due', notes: 'Follow up on crown treatment plan.' }
+function createDefaultStaff() {
+  return [
+    {
+      id: 's1',
+      name: profile?.name || PRIMARY_PROVIDER,
+      email: profile?.email || DEFAULT_PROFILE.email,
+      role: 'Practice owner',
+      status: 'Active'
+    }
   ];
-  const appointments = [
-    { id: 'a1', patientId: 'p1', date: shiftDate(0), time: '09:00', procedure: 'Routine cleaning', provider: PRIMARY_PROVIDER, status: 'Checked in', duration: 45 },
-    { id: 'a2', patientId: 'p2', date: shiftDate(0), time: '10:00', procedure: 'Crown consultation', provider: PRIMARY_PROVIDER, status: 'Confirmed', duration: 60 },
-    { id: 'a3', patientId: 'p3', date: shiftDate(0), time: '11:30', procedure: 'New patient exam', provider: 'Dr. Marcus Reed', status: 'Confirmed', duration: 60 },
-    { id: 'a4', patientId: 'p4', date: shiftDate(0), time: '13:00', procedure: 'Hygiene & X-rays', provider: PRIMARY_PROVIDER, status: 'Pending', duration: 45 },
-    { id: 'a5', patientId: 'p5', date: shiftDate(0), time: '14:15', procedure: 'Composite filling', provider: 'Dr. Marcus Reed', status: 'Confirmed', duration: 45 },
-    { id: 'a6', patientId: 'p6', date: shiftDate(1), time: '09:30', procedure: 'Crown preparation', provider: PRIMARY_PROVIDER, status: 'Confirmed', duration: 90 },
-    { id: 'a7', patientId: 'p1', date: shiftDate(2), time: '10:30', procedure: 'Whitening follow-up', provider: 'Dr. Marcus Reed', status: 'Confirmed', duration: 30 }
-  ];
-  return { patients, appointments };
 }
 
-const seedPatientCharts = {
-  p1: { medicalHistory: 'No significant medical conditions reported.', allergies: 'Latex sensitivity', medications: 'None reported', emergencyContact: 'M. Martinez · (415) 555-0101', teeth: { 3: 'watch', 14: 'treated', 19: 'watch' } },
-  p2: { medicalHistory: 'Seasonal allergies reported.', allergies: 'Pollen (reported)', medications: 'None reported', emergencyContact: 'A. Brooks · (415) 555-0102', teeth: { 19: 'planned', 30: 'watch' } },
-  p3: { medicalHistory: 'New patient history reviewed at initial visit.', allergies: 'None reported', medications: 'None reported', emergencyContact: 'K. Okafor · (415) 555-0103', teeth: { 8: 'watch' } },
-  p4: { medicalHistory: 'No significant medical conditions reported.', allergies: 'None reported', medications: 'None reported', emergencyContact: 'J. Kim · (415) 555-0104', teeth: {} },
-  p5: { medicalHistory: 'Patient reports routine dental care.', allergies: 'None reported', medications: 'None reported', emergencyContact: 'L. Chen · (415) 555-0105', teeth: { 14: 'planned' } },
-  p6: { medicalHistory: 'Crown restoration plan under review.', allergies: 'None reported', medications: 'None reported', emergencyContact: 'E. James · (415) 555-0106', teeth: { 30: 'planned' } }
-};
+function clinicProviders() {
+  const fromStaff = (data?.staff || [])
+    .filter((member) => ['Practice owner', 'Dentist', 'Dental hygienist'].includes(member.role))
+    .map((member) => (member.id === 's1' ? (profile?.name || member.name) : member.name))
+    .filter(Boolean);
+  const unique = [...new Set(fromStaff)];
+  return unique.length ? unique : [profile?.name || PRIMARY_PROVIDER];
+}
 
-const seedClinicalNotes = [
-  { id: 'n1', patientId: 'p1', date: shiftDate(-25), author: PRIMARY_PROVIDER, type: 'Progress note', text: 'Routine cleaning completed. Patient prefers morning visits. Demo note.' },
-  { id: 'n2', patientId: 'p2', date: shiftDate(-42), author: 'Dr. Marcus Reed', type: 'Consultation', text: 'Discussed crown options and next steps. Demo note.' },
-  { id: 'n3', patientId: 'p3', date: shiftDate(-10), author: PRIMARY_PROVIDER, type: 'Exam note', text: 'Initial examination and intake completed. Demo note.' }
-];
-
-const seedImaging = [
-  { id: 'im1', patientId: 'p1', date: shiftDate(-25), modality: 'Bitewing series', teeth: '3–5, 12–14', note: 'Example imaging record. No image file attached.' },
-  { id: 'im2', patientId: 'p2', date: shiftDate(-42), modality: 'Periapical', teeth: '19', note: 'Example imaging record. No image file attached.' },
-  { id: 'im3', patientId: 'p3', date: shiftDate(-10), modality: 'Panoramic', teeth: 'Full mouth', note: 'Example imaging record. No image file attached.' }
-];
-
-const seedPrescriptions = [
-  { id: 'rx1', patientId: 'p1', date: shiftDate(-25), medication: 'Sample medication (demo)', strength: 'Not specified', directions: 'Example record only — not a prescription', quantity: '—', refills: '—', status: 'Draft' },
-  { id: 'rx2', patientId: 'p2', date: shiftDate(-42), medication: 'Sample medication (demo)', strength: 'Not specified', directions: 'Example record only — not a prescription', quantity: '—', refills: '—', status: 'Draft' }
-];
-
-const seedClaims = [
-  { id: 'CLM-3108', patientId: 'p1', carrier: 'Northstar Dental (demo)', service: 'Routine cleaning & exam', total: 185, date: shiftDate(-2), status: 'Paid' },
-  { id: 'CLM-3107', patientId: 'p2', carrier: 'BrightSmile (demo)', service: 'Crown consultation', total: 95, date: shiftDate(-1), status: 'In review' },
-  { id: 'CLM-3106', patientId: 'p4', carrier: 'Northstar Dental (demo)', service: 'Hygiene visit', total: 155, date: shiftDate(-4), status: 'Needs information' }
-];
-
-const seedStaff = [
-  { id: 's1', name: PRIMARY_PROVIDER, email: 'mebalarisha.paswet@meba.example', role: 'Practice owner', status: 'Active' },
-  { id: 's2', name: 'Dr. Marcus Reed', email: 'marcus.reed@meba.example', role: 'Dentist', status: 'Active' },
-  { id: 's3', name: 'Jamie Park', email: 'jamie.park@meba.example', role: 'Dental hygienist', status: 'Active' },
-  { id: 's4', name: 'Taylor Morgan', email: 'taylor.morgan@meba.example', role: 'Front desk', status: 'Active' }
-];
+function emptyWorkspaceData() {
+  return {
+    patients: [],
+    appointments: [],
+    invoices: [],
+    inventory: [],
+    suppliers: [],
+    purchases: [],
+    inventoryHistory: [],
+    patientCharts: {},
+    clinicalNotes: [],
+    imaging: [],
+    prescriptions: [],
+    staff: createDefaultStaff(),
+    payments: [],
+    paymentReversals: [],
+    billingAudit: [],
+    accountingExpenses: [],
+    accountingGoals: [],
+    accountingGoalEntries: [],
+    accountingBudgets: { ...DEFAULT_EXPENSE_BUDGETS },
+    accountingSettings: { ...DEFAULT_ACCOUNTING_SETTINGS },
+    accountingAudit: [],
+    accountingOperatorId: 's1',
+    communications: [],
+    treatmentPlans: []
+  };
+}
 
 function loadData() {
-  const seed = seedData();
+  const empty = emptyWorkspaceData();
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
     if (saved) {
       const parsed = JSON.parse(saved);
-      if (Array.isArray(parsed.patients) && Array.isArray(parsed.appointments)) {
-        delete parsed.claims;
-        const patientCharts = { ...seedPatientCharts, ...(parsed.patientCharts || {}) };
-        Object.values(patientCharts).forEach((chart) => {
-          if (chart && typeof chart === 'object') delete chart.coverage;
-        });
+      if (parsed && typeof parsed === 'object') {
+        const patientCharts = parsed.patientCharts && typeof parsed.patientCharts === 'object' ? { ...parsed.patientCharts } : {};
         return {
-          ...seed,
+          ...empty,
           ...parsed,
-          appointments: parsed.appointments.map((appointment) => ({
-            ...appointment,
-            provider: appointment.provider === LEGACY_PRIMARY_PROVIDER ? PRIMARY_PROVIDER : appointment.provider
-          })),
-          invoices: (Array.isArray(parsed.invoices) ? parsed.invoices : seedInvoices).map((invoice) => {
+          patients: Array.isArray(parsed.patients) ? parsed.patients : [],
+          appointments: Array.isArray(parsed.appointments) ? parsed.appointments : [],
+          invoices: (Array.isArray(parsed.invoices) ? parsed.invoices : []).map((invoice) => {
             const paidAmount = Number.isFinite(Number(invoice.paidAmount))
               ? Number(invoice.paidAmount)
               : invoice.status === 'Paid' ? Number(invoice.total) : 0;
             return {
-              ...invoice, dueDate: invoice.dueDate || addDateDays(invoice.date, 30),
+              ...invoice,
+              dueDate: invoice.dueDate || addDateDays(invoice.date, 30),
               paidAmount: Math.min(Number(invoice.total), Math.max(0, paidAmount))
             };
           }),
-          inventory: normalizeInventory(Array.isArray(parsed.inventory) ? parsed.inventory : seedInventory),
-          suppliers: Array.isArray(parsed.suppliers) ? parsed.suppliers : seedSuppliers,
+          inventory: normalizeInventory(Array.isArray(parsed.inventory) ? parsed.inventory : []),
+          suppliers: Array.isArray(parsed.suppliers) ? parsed.suppliers : [],
           purchases: Array.isArray(parsed.purchases) ? parsed.purchases : [],
-          inventoryHistory: Array.isArray(parsed.inventoryHistory)
-            ? parsed.inventoryHistory
-            : createOpeningInventoryHistory(normalizeInventory(Array.isArray(parsed.inventory) ? parsed.inventory : seedInventory)),
+          inventoryHistory: Array.isArray(parsed.inventoryHistory) ? parsed.inventoryHistory : [],
           patientCharts,
-          clinicalNotes: (Array.isArray(parsed.clinicalNotes) ? parsed.clinicalNotes : seedClinicalNotes).map((note) => ({
-            ...note,
-            author: note.author === LEGACY_PRIMARY_PROVIDER ? PRIMARY_PROVIDER : note.author
-          })),
-          imaging: Array.isArray(parsed.imaging) ? parsed.imaging : seedImaging,
-          prescriptions: Array.isArray(parsed.prescriptions) ? parsed.prescriptions : seedPrescriptions,
-          staff: (Array.isArray(parsed.staff) ? parsed.staff : seedStaff).map((member) => ({
-            ...member,
-            name: member.name === LEGACY_PRIMARY_PROVIDER ? PRIMARY_PROVIDER : member.name,
-            email: typeof member.email === 'string'
-              ? member.email
-                .replace(/@willow\.example$/i, '@meba.example')
-                .replace(/^olivia\.chen@meba\.example$/i, 'mebalarisha.paswet@meba.example')
-              : member.email
-          })),
-          payments: Array.isArray(parsed.payments) ? parsed.payments : seedPayments,
+          clinicalNotes: Array.isArray(parsed.clinicalNotes) ? parsed.clinicalNotes : [],
+          imaging: Array.isArray(parsed.imaging) ? parsed.imaging : [],
+          prescriptions: Array.isArray(parsed.prescriptions) ? parsed.prescriptions : [],
+          staff: Array.isArray(parsed.staff) && parsed.staff.length ? parsed.staff : createDefaultStaff(),
+          payments: Array.isArray(parsed.payments) ? parsed.payments : [],
           paymentReversals: Array.isArray(parsed.paymentReversals) ? parsed.paymentReversals : [],
           billingAudit: Array.isArray(parsed.billingAudit) ? parsed.billingAudit : [],
-          accountingExpenses: normalizeAccountingExpenses(Array.isArray(parsed.accountingExpenses) ? parsed.accountingExpenses : createSeedAccountingExpenses()),
-          accountingGoals: Array.isArray(parsed.accountingGoals) ? parsed.accountingGoals : createSeedAccountingGoals(),
-          accountingGoalEntries: normalizeAccountingGoalEntries(Array.isArray(parsed.accountingGoalEntries) ? parsed.accountingGoalEntries : createSeedAccountingGoalEntries()),
+          accountingExpenses: normalizeAccountingExpenses(Array.isArray(parsed.accountingExpenses) ? parsed.accountingExpenses : []),
+          accountingGoals: Array.isArray(parsed.accountingGoals) ? parsed.accountingGoals : [],
+          accountingGoalEntries: normalizeAccountingGoalEntries(Array.isArray(parsed.accountingGoalEntries) ? parsed.accountingGoalEntries : []),
           accountingBudgets: { ...DEFAULT_EXPENSE_BUDGETS, ...(parsed.accountingBudgets && typeof parsed.accountingBudgets === 'object' ? parsed.accountingBudgets : {}) },
           accountingSettings: { ...DEFAULT_ACCOUNTING_SETTINGS, ...(parsed.accountingSettings && typeof parsed.accountingSettings === 'object' ? parsed.accountingSettings : {}) },
-          accountingAudit: Array.isArray(parsed.accountingAudit) ? parsed.accountingAudit : createSeedAccountingAudit(),
+          accountingAudit: Array.isArray(parsed.accountingAudit) ? parsed.accountingAudit : [],
           accountingOperatorId: typeof parsed.accountingOperatorId === 'string' && parsed.accountingOperatorId ? parsed.accountingOperatorId : 's1',
           communications: Array.isArray(parsed.communications) ? parsed.communications : [],
-          treatmentPlans: Array.isArray(parsed.treatmentPlans) ? parsed.treatmentPlans.map((plan) => {
-            const cleanedPlan = { ...plan };
-            delete cleanedPlan.progress;
-            return cleanedPlan;
-          }) : seedTreatmentPlans
+          treatmentPlans: Array.isArray(parsed.treatmentPlans) ? parsed.treatmentPlans : []
         };
       }
     }
   } catch (error) {
-    console.error('Unable to load clinic demo data from this browser.', error);
+    console.error('Unable to load clinic workspace from local cache.', error);
   }
-  return {
-    ...seed, invoices: seedInvoices.map((invoice) => ({ ...invoice, paidAmount: invoice.status === 'Paid' ? invoice.total : 0 })),
-    inventory: normalizeInventory(seedInventory), suppliers: seedSuppliers,
-    purchases: seedPurchases.map((purchase) => ({ ...purchase, payments: purchase.payments || [] })),
-    inventoryHistory: createOpeningInventoryHistory(normalizeInventory(seedInventory)),
-    patientCharts: seedPatientCharts, clinicalNotes: seedClinicalNotes,
-    imaging: seedImaging, prescriptions: seedPrescriptions, staff: seedStaff,
-    payments: seedPayments, paymentReversals: [], billingAudit: [],
-    accountingExpenses: normalizeAccountingExpenses(createSeedAccountingExpenses()),
-    accountingGoals: createSeedAccountingGoals(),
-    accountingGoalEntries: normalizeAccountingGoalEntries(createSeedAccountingGoalEntries()),
-    accountingBudgets: { ...DEFAULT_EXPENSE_BUDGETS },
-    accountingSettings: { ...DEFAULT_ACCOUNTING_SETTINGS },
-    accountingAudit: createSeedAccountingAudit(),
-    accountingOperatorId: 's1',
-    communications: [],
-    treatmentPlans: seedTreatmentPlans
-  };
+  return empty;
 }
 
 function loadProfile() {
@@ -242,10 +198,10 @@ function loadProfile() {
       name: typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : DEFAULT_PROFILE.name,
       email: typeof parsed.email === 'string' ? parsed.email : DEFAULT_PROFILE.email,
       phone: typeof parsed.phone === 'string' ? parsed.phone : DEFAULT_PROFILE.phone,
-      photo: typeof parsed.photo === 'string' && parsed.photo.startsWith('data:image/jpeg;base64,') ? parsed.photo : ''
+      photo: typeof parsed.photo === 'string' && parsed.photo.startsWith('data:image/') ? parsed.photo : ''
     };
   } catch (error) {
-    console.error('Unable to load the profile from this browser.', error);
+    console.error('Unable to load profile from local cache.', error);
     return { ...DEFAULT_PROFILE };
   }
 }
@@ -253,10 +209,18 @@ function loadProfile() {
 function saveProfile(nextProfile) {
   try {
     localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(nextProfile));
+    const ownerMember = Array.isArray(data?.staff) ? data.staff.find((m) => m.id === 's1') : null;
+    if (ownerMember) {
+      ownerMember.name = nextProfile.name;
+      ownerMember.email = nextProfile.email;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    }
+    profile = nextProfile;
+    void syncClinicToServer('profile');
     return true;
   } catch (error) {
-    console.error('Unable to save the profile in this browser.', error);
-    showToast('Profile could not be saved in this browser. Check available storage and try again.');
+    console.error('Unable to save profile.', error);
+    showToast('Profile could not be saved. Check available storage and try again.');
     return false;
   }
 }
@@ -272,7 +236,7 @@ function loadPreferences() {
       weeklySummary: typeof parsed.weeklySummary === 'boolean' ? parsed.weeklySummary : DEFAULT_PREFERENCES.weeklySummary
     };
   } catch (error) {
-    console.error('Unable to load settings from this browser.', error);
+    console.error('Unable to load settings from local cache.', error);
     return { ...DEFAULT_PREFERENCES };
   }
 }
@@ -280,10 +244,12 @@ function loadPreferences() {
 function savePreferences(nextPreferences) {
   try {
     localStorage.setItem(PREFERENCES_STORAGE_KEY, JSON.stringify(nextPreferences));
+    preferences = nextPreferences;
+    void syncClinicToServer('preferences');
     return true;
   } catch (error) {
-    console.error('Unable to save settings in this browser.', error);
-    showToast('Settings could not be saved in this browser. Check available storage and try again.');
+    console.error('Unable to save preferences.', error);
+    showToast('Settings could not be saved. Check available storage and try again.');
     return false;
   }
 }
@@ -331,7 +297,7 @@ let accountingCalcExtraIncome = 0;
 let accountingCalcExtraExpense = 0;
 let accountingCalcExtraGoal = 0;
 let accountingSyncStatus = 'local';
-let accountingSyncLabel = 'Local & database ready';
+let accountingSyncLabel = 'Database connected';
 let teamView = 'directory';
 let treatmentView = 'proposed';
 let reportPeriod = 'month';
@@ -352,14 +318,17 @@ function clearReceiptPreviewUrls() {
   }
 }
 
-function saveData(syncScope = '') {
+function saveData(syncScope = 'general') {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-    if (syncScope) void syncAccountingToServer(syncScope);
+    void syncClinicToServer(syncScope || 'general');
+    if (['expense', 'goal', 'budgets', 'settings', 'delete-goal'].includes(syncScope)) {
+      void syncAccountingToServer(syncScope);
+    }
     return true;
   } catch (error) {
-    console.error('Unable to save clinic demo data in this browser.', error);
-    showFormError('This browser could not save the record. Check browser storage and try again.');
+    console.error('Unable to save clinic record.', error);
+    showFormError('Could not save the record. Check storage and try again.');
     return false;
   }
 }
@@ -377,55 +346,126 @@ function openImagingDatabase() {
       }
     };
     request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error('Could not open imaging storage.'));
+    request.onerror = () => reject(request.error || new Error('Could not open file cache.'));
   });
 }
 
-async function storeImagingFiles(files) {
-  const database = await openImagingDatabase();
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const idx = result.indexOf(',');
+      resolve(idx >= 0 ? result.slice(idx + 1) : result);
+    };
+    reader.onerror = () => reject(reader.error || new Error('Could not read uploaded file.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function storeImagingFiles(files, category = 'imaging') {
+  if (!files.length) return;
+  const payloadFiles = await Promise.all(files.map(async (file) => ({
+    id: file.id,
+    category,
+    name: file.name,
+    mime: (file.type || 'application/octet-stream').toLowerCase(),
+    size: Number(file.size) || 0,
+    dataBase64: await blobToBase64(file.blob)
+  })));
+  const res = await fetch(apiUrl('/api/files'), {
+    method: 'POST',
+    headers: apiHeaders({ 'content-type': 'application/json' }),
+    body: JSON.stringify({ files: payloadFiles })
+  });
+  if (res.status === 401 && PHP_AUTH_MODE) {
+    window.location.reload();
+    return;
+  }
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok || !payload.ok) {
+    throw new Error(payload.error || 'Could not upload files to practice database.');
+  }
   try {
-    await new Promise((resolve, reject) => {
-      const transaction = database.transaction(IMAGING_STORE_NAME, 'readwrite');
-      const store = transaction.objectStore(IMAGING_STORE_NAME);
-      files.forEach((file) => store.put(file));
-      transaction.oncomplete = resolve;
-      transaction.onerror = () => reject(transaction.error || new Error('Could not save imaging files.'));
-      transaction.onabort = () => reject(transaction.error || new Error('Imaging file storage was cancelled.'));
-    });
-  } finally {
-    database.close();
+    const database = await openImagingDatabase();
+    try {
+      await new Promise((resolve, reject) => {
+        const transaction = database.transaction(IMAGING_STORE_NAME, 'readwrite');
+        const store = transaction.objectStore(IMAGING_STORE_NAME);
+        files.forEach((file) => store.put(file));
+        transaction.oncomplete = resolve;
+        transaction.onerror = () => reject(transaction.error || new Error('Could not cache files.'));
+        transaction.onabort = () => reject(transaction.error || new Error('File cache aborted.'));
+      });
+    } finally {
+      database.close();
+    }
+  } catch {
+    // IndexedDB is optional local cache; database storage succeeded.
   }
 }
 
 async function deleteImagingFiles(ids) {
   if (!ids.length) return;
-  const database = await openImagingDatabase();
   try {
-    await new Promise((resolve, reject) => {
-      const transaction = database.transaction(IMAGING_STORE_NAME, 'readwrite');
-      const store = transaction.objectStore(IMAGING_STORE_NAME);
-      ids.forEach((id) => store.delete(id));
-      transaction.oncomplete = resolve;
-      transaction.onerror = () => reject(transaction.error || new Error('Could not remove imaging files.'));
-      transaction.onabort = () => reject(transaction.error || new Error('Imaging file cleanup was cancelled.'));
+    await fetch(apiUrl('/api/files'), {
+      method: 'DELETE',
+      headers: apiHeaders({ 'content-type': 'application/json' }),
+      body: JSON.stringify({ ids })
     });
-  } finally {
-    database.close();
+  } catch {
+    // Best effort server cleanup
+  }
+  try {
+    const database = await openImagingDatabase();
+    try {
+      await new Promise((resolve, reject) => {
+        const transaction = database.transaction(IMAGING_STORE_NAME, 'readwrite');
+        const store = transaction.objectStore(IMAGING_STORE_NAME);
+        ids.forEach((id) => store.delete(id));
+        transaction.oncomplete = resolve;
+        transaction.onerror = () => reject(transaction.error || new Error('Could not remove cached files.'));
+        transaction.onabort = () => reject(transaction.error || new Error('File cleanup aborted.'));
+      });
+    } finally {
+      database.close();
+    }
+  } catch {
+    // Ignore local cache errors
   }
 }
 
 async function getImagingFile(id) {
-  const database = await openImagingDatabase();
   try {
-    return await new Promise((resolve, reject) => {
-      const transaction = database.transaction(IMAGING_STORE_NAME, 'readonly');
-      const request = transaction.objectStore(IMAGING_STORE_NAME).get(id);
-      request.onsuccess = () => resolve(request.result || null);
-      request.onerror = () => reject(request.error || new Error('Could not read the imaging file.'));
-    });
-  } finally {
-    database.close();
+    const database = await openImagingDatabase();
+    try {
+      const cached = await new Promise((resolve, reject) => {
+        const transaction = database.transaction(IMAGING_STORE_NAME, 'readonly');
+        const request = transaction.objectStore(IMAGING_STORE_NAME).get(id);
+        request.onsuccess = () => resolve(request.result || null);
+        request.onerror = () => reject(request.error || new Error('Could not read cached file.'));
+      });
+      if (cached?.blob) return cached;
+    } finally {
+      database.close();
+    }
+  } catch {
+    // Fall back to server
   }
+  const res = await fetch(apiUrl(`/api/files?id=${encodeURIComponent(id)}`), {
+    headers: apiHeaders()
+  });
+  if (!res.ok) return null;
+  const blob = await res.blob();
+  const disposition = res.headers.get('content-disposition') || '';
+  const match = disposition.match(/filename="([^"]+)"/i);
+  return {
+    id,
+    name: match?.[1] || id,
+    type: res.headers.get('content-type') || blob.type || 'application/octet-stream',
+    size: blob.size,
+    blob
+  };
 }
 
 function isSupportedImagingFile(file) {
@@ -444,7 +484,7 @@ async function downloadImagingFile(id) {
   try {
     const record = await getImagingFile(id);
     if (!record) {
-      showToast('This imaging file is not available in this browser.');
+      showToast('This file could not be found on the server.');
       return;
     }
     const url = URL.createObjectURL(record.blob);
@@ -456,8 +496,8 @@ async function downloadImagingFile(id) {
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   } catch (error) {
-    console.error('Unable to retrieve the imaging file from this browser.', error);
-    showToast('The imaging file could not be retrieved. Check browser storage and try again.');
+    console.error('Unable to retrieve the file.', error);
+    showToast('The file could not be retrieved. Please try again.');
   }
 }
 
@@ -506,7 +546,8 @@ function pageHeading(eyebrow, title, subtitle, actions = '') {
 }
 
 function appointmentCalendar(appointments) {
-  const allProviders = [PRIMARY_PROVIDER, 'Dr. Marcus Reed', 'Jamie Park, RDH'];
+  const appointmentProviders = (appointments || []).map((item) => item.provider).filter(Boolean);
+  const allProviders = [...new Set([...clinicProviders(), ...appointmentProviders])];
   const phone = isPhone();
   const selected = allProviders.includes(dayProvider) ? dayProvider : allProviders[0];
   const providers = phone ? [selected] : allProviders;
@@ -637,7 +678,7 @@ function appointmentsPage() {
     const changeHistory = (appointment.history || []).map((change) => {
       const from = `${formatDate(change.fromDate, { month: 'short', day: 'numeric' })} ${change.fromTime}`;
       const to = change.toDate ? ` to ${formatDate(change.toDate, { month: 'short', day: 'numeric' })} ${change.toTime}` : '';
-      return `${change.type} from ${from}${to}: ${change.reason} · no message sent`;
+      return `${change.type} from ${from}${to}: ${change.reason}`;
     });
     const locationDetails = appointment.visitType === 'Home visit'
       ? `<div class="table-sub">Home visit · ${safe(appointment.address || 'Address not recorded')}</div>${appointment.accessNotes ? `<div class="table-sub">${safe(appointment.accessNotes)}</div>` : ''}`
@@ -692,12 +733,12 @@ function dentalChartContent(chart) {
     return `<button type="button" class="tooth ${safe(state)} ${activeTooth === String(number) ? 'selected' : ''}" data-tooth="${number}" aria-label="Tooth ${number}: ${safe(state)}"><span>${number}</span></button>`;
   };
   const selectedStatus = activeTooth ? chart.teeth?.[activeTooth] || 'healthy' : 'healthy';
-  return `<section class="panel chart-panel"><div class="panel-header"><div><h2>Adult dentition · Universal numbering</h2><p>Select a tooth, choose a demo chart status, then save.</p></div></div>
+  return `<section class="panel chart-panel"><div class="panel-header"><div><h2>Adult dentition · Universal numbering</h2><p>Select a tooth, choose a status, then save.</p></div></div>
     <div class="tooth-chart">
       <div class="tooth-row">${upper.map(tooth).join('')}</div><div class="tooth-midline"></div><div class="tooth-row">${lower.map(tooth).join('')}</div>
       <div class="tooth-legend"><span><i class="tooth healthy"></i>Healthy / unrecorded</span><span><i class="tooth watch"></i>Watch</span><span><i class="tooth planned"></i>Planned</span><span><i class="tooth treated"></i>Treated</span><span><i class="tooth missing"></i>Missing</span></div>
       <div class="tooth-editor"><span>${activeTooth ? `Tooth ${safe(activeTooth)}` : 'Select a tooth'}</span><select id="tooth-status" aria-label="Tooth status"><option value="healthy" ${selectedStatus === 'healthy' ? 'selected' : ''}>Healthy / unrecorded</option><option value="watch" ${selectedStatus === 'watch' ? 'selected' : ''}>Watch</option><option value="planned" ${selectedStatus === 'planned' ? 'selected' : ''}>Planned</option><option value="treated" ${selectedStatus === 'treated' ? 'selected' : ''}>Treated</option><option value="missing" ${selectedStatus === 'missing' ? 'selected' : ''}>Missing</option></select><button class="button button-primary button-small" data-action="save-tooth-status" ${activeTooth ? '' : 'disabled'}>Save status</button></div>
-    </div><p class="demo-warning">Demonstration chart only. It is not a diagnosis or clinical record.</p></section>`;
+    </div><p class="demo-warning">Tooth chart updates save directly to the patient clinical record.</p></section>`;
 }
 
 function patientChartPage() {
@@ -719,18 +760,17 @@ function patientChartPage() {
   } else if (patientChartTab === 'notes') {
     content = `<section class="panel"><div class="panel-header"><div><h2>Clinical notes</h2><p>Progress notes and visit documentation · ${notes.length} entries</p></div><button class="button button-primary button-small" data-action="add-note">＋ Add note</button></div>${notes.map((note) => `<article class="chart-note"><div><strong>${safe(note.type)}</strong><span>${safe(formatDate(note.date, { month: 'short', day: 'numeric', year: 'numeric' }))} · ${safe(note.author)}</span></div><p>${safe(note.text)}</p></article>`).join('') || '<div class="empty-state">No clinical notes recorded.</div>'}</section>`;
   } else if (patientChartTab === 'imaging') {
-    content = `<section class="panel"><div class="panel-header"><div><h2>Imaging records</h2><p>Attach image files, PDFs, or DICOM scans. Use fictional files only; storage is local to this browser.</p></div><button class="button button-primary button-small" data-action="record-imaging">＋ Add imaging</button></div>${images.map((image) => {
+    content = `<section class="panel"><div class="panel-header"><div><h2>Imaging records</h2><p>Attach image files, PDFs, or DICOM scans stored securely in the clinic database.</p></div><button class="button button-primary button-small" data-action="record-imaging">＋ Add imaging</button></div>${images.map((image) => {
       const files = Array.isArray(image.files) ? image.files : [];
       const fileList = files.map((file) => `<button class="imaging-file" type="button" data-imaging-file="${safe(file.id)}" title="Download ${safe(file.name)}">↓ ${safe(file.name)} <span>${formatFileSize(Number(file.size) || 0)}</span></button>`).join('');
       return `<article class="imaging-record"><span class="imaging-placeholder">▧</span><div><strong>${safe(image.modality)}</strong><p>${safe(image.teeth || 'Tooth not specified')} · ${safe(formatDate(image.date, { month: 'short', day: 'numeric', year: 'numeric' }))}</p><small>${safe(image.note)}</small>${fileList ? `<div class="imaging-files">${fileList}</div>` : ''}</div><span class="status ${files.length ? 'files-attached' : 'draft'}">${files.length ? `${files.length} file${files.length === 1 ? '' : 's'}` : 'Metadata only'}</span></article>`;
-    }).join('') || '<div class="empty-state">No imaging records.</div>'}<p class="demo-warning">This demo stores uploaded files in browser storage, which is not secure or backed up. Do not upload real patient images.</p></section>`;
+    }).join('') || '<div class="empty-state">No imaging records.</div>'}<p class="demo-warning">Uploaded imaging files are stored in the clinic database and available across sessions.</p></section>`;
   } else if (patientChartTab === 'prescriptions') {
-    content = `<section class="panel"><div class="panel-header"><div><h2>Prescription records</h2><p>Patient-specific medication documentation · ${prescriptions.length} record${prescriptions.length === 1 ? '' : 's'}</p></div><button class="button button-primary button-small" data-action="add-prescription">＋ Add record</button></div><div class="prescription-record-list">${prescriptions.map((item) => prescriptionCardMarkup(item, false)).join('') || '<div class="empty-state"><strong>No prescription records</strong>Add a draft to document clinician-entered medication details.</div>'}</div><p class="prescription-demo-note">Demo records only. Nothing is signed, transmitted to a pharmacy, or dispensed.</p></section>`;
+    content = `<section class="panel"><div class="panel-header"><div><h2>Prescription records</h2><p>Patient-specific medication documentation · ${prescriptions.length} record${prescriptions.length === 1 ? '' : 's'}</p></div><button class="button button-primary button-small" data-action="add-prescription">＋ Add record</button></div><div class="prescription-record-list">${prescriptions.map((item) => prescriptionCardMarkup(item, false)).join('') || '<div class="empty-state"><strong>No prescription records</strong>Add a record to document clinician-entered medication details.</div>'}</div></section>`;
   }
   const age = Math.max(0, Math.floor((Date.now() - new Date(`${patient.dob}T12:00:00`).getTime()) / 31557600000));
-  return `${pageHeading('PATIENT CHART', safe(patient.name), `${age} years · ${safe(patient.phone)} · ${safe(patient.email)}`, '<button class="button" data-page="patients">← Patient directory</button><button class="button" data-action="edit-patient">Edit details</button><button class="button button-primary" data-action="add-appointment">＋ Book visit</button>')}
-    <p class="demo-warning chart-warning">Demo patient chart only. Use fictional information; no real patient data is protected here.</p>
-    ${chart.allergies && !/^(none|no known)/i.test(chart.allergies.trim()) ? `<p class="patient-alert"><strong>Reported allergy / sensitivity:</strong> ${safe(chart.allergies)} <span>Confirm in a real clinical workflow.</span></p>` : ''}
+  return `${pageHeading('PATIENT CHART', safe(patient.name), `${age} years · ${safe(patient.phone)} · ${safe(patient.email || 'No email recorded')}`, '<button class="button" data-page="patients">← Patient directory</button><button class="button" data-action="edit-patient">Edit details</button><button class="button button-primary" data-action="add-appointment">＋ Book visit</button>')}
+    ${chart.allergies && !/^(none|no known)/i.test(chart.allergies.trim()) ? `<p class="patient-alert"><strong>Reported allergy / sensitivity:</strong> ${safe(chart.allergies)} <span>Verify before prescribing or treatment.</span></p>` : ''}
     ${chartTabs()}${content}`;
 }
 
@@ -766,7 +806,7 @@ function prescriptionCardMarkup(item, showPatient = true) {
       ${details.length ? `<dl class="prescription-detail-grid">${details.map(([label, value]) => `<div><dt>${safe(label)}</dt><dd>${safe(value)}</dd></div>`).join('')}</dl>` : '<p class="prescription-detail-empty">Dose, route, timing, quantity, and pharmacy details have not been entered.</p>'}
       ${item.directions ? `<div class="prescription-instructions"><strong>Patient directions</strong><p>${safe(item.directions)}</p></div>` : ''}
       ${item.notes ? `<div class="prescription-instructions"><strong>Record notes</strong><p>${safe(item.notes)}</p></div>` : ''}
-      ${hasReportedAllergy ? `<p class="prescription-allergy"><strong>Reported allergy / sensitivity:</strong> ${safe(allergy)} <span>This demo does not check medication interactions or clinical suitability.</span></p>` : ''}
+      ${hasReportedAllergy ? `<p class="prescription-allergy"><strong>Reported allergy / sensitivity:</strong> ${safe(allergy)} <span>Verify medication suitability clinically prior to dispensing.</span></p>` : ''}
       <div class="prescription-card-actions"><button class="table-action" type="button" data-prescription-edit="${safe(item.id)}">Edit record</button></div>
     </div>
   </details>`;
@@ -791,27 +831,19 @@ function prescriptionsPage() {
     ['Completed', 'Completed'], ['Discontinued', 'Discontinued']
   ];
   return `${pageHeading('CLINICAL WORKSPACE', 'Prescriptions', 'Review and organize patient medication records in one place.', '<button class="button button-primary" data-action="add-prescription">＋ New prescription draft</button>')}
-    <aside class="prescription-safety-notice" role="note"><strong>Demo medication records only</strong><span>This workspace does not provide prescribing advice, allergy or interaction checks, signatures, or pharmacy transmission. Use fictional records and have a licensed clinician verify all details outside this demo.</span></aside>
+    <aside class="prescription-safety-notice" role="note"><strong>Clinical verification notice</strong><span>Verify patient allergies, drug interactions, and dosing guidelines clinically before signing or transmitting prescriptions to a pharmacy.</span></aside>
     <div class="metrics-grid prescription-metrics">
-      <article class="metric-card"><div class="metric-top">All records</div><div class="metric-value">${statusCounts.all}</div><div class="metric-foot">Stored in this browser</div></article>
-      <article class="metric-card"><div class="metric-top">Draft</div><div class="metric-value">${statusCounts.Draft}</div><div class="metric-foot">Not signed or sent</div></article>
-      <article class="metric-card"><div class="metric-top">Active records</div><div class="metric-value">${statusCounts.Active}</div><div class="metric-foot">Demo tracking status only</div></article>
+      <article class="metric-card"><div class="metric-top">All records</div><div class="metric-value">${statusCounts.all}</div><div class="metric-foot">Synced with clinic database</div></article>
+      <article class="metric-card"><div class="metric-top">Draft</div><div class="metric-value">${statusCounts.Draft}</div><div class="metric-foot">Awaiting clinical sign-off</div></article>
+      <article class="metric-card"><div class="metric-top">Active records</div><div class="metric-value">${statusCounts.Active}</div><div class="metric-foot">Current active regimens</div></article>
       <article class="metric-card"><div class="metric-top">Closed records</div><div class="metric-value">${statusCounts.Completed + statusCounts.Discontinued}</div><div class="metric-foot">Completed or discontinued</div></article>
     </div>
     <section class="panel prescription-workspace">
       <div class="chart-tabs prescription-tabs" role="tablist" aria-label="Filter prescription records">${tabs.map(([value, label]) => `<button role="tab" class="chart-tab ${prescriptionView === value ? 'active' : ''}" aria-label="${label} ${statusCounts[value]}" aria-selected="${prescriptionView === value}" data-prescription-view="${value}">${label} <span>${statusCounts[value]}</span></button>`).join('')}</div>
       <div class="toolbar prescription-toolbar"><label class="search-box"><span aria-hidden="true">⌕</span><input id="prescription-search" type="search" aria-label="Search prescriptions" placeholder="Search patient, medication, pharmacy…" value="${safe(prescriptionSearch)}"></label><span class="prescription-result-count">${records.length} record${records.length === 1 ? '' : 's'}</span></div>
       <div class="prescription-record-list">${records.map((item) => prescriptionCardMarkup(item)).join('') || `<div class="empty-state"><strong>${prescriptionSearch ? 'No matching records' : 'No prescriptions in this view'}</strong>${prescriptionSearch ? 'Try another patient, medication, or pharmacy search.' : 'Create a draft to document clinician-entered medication details.'}</div>`}</div>
-    </section>
-    <p class="demo-warning">Record status is for organizing this prototype only; it does not mean that a prescription has been clinically approved, signed, transmitted, or dispensed.</p>`;
+    </section>`;
 }
-
-const seedTreatmentPlans = [
-  { id: 'tp1', patientId: 'p2', procedure: 'Porcelain crown · Tooth 19', stage: 'Accepted', date: shiftDate(1), price: 1250 },
-  { id: 'tp2', patientId: 'p6', procedure: 'Crown restoration · Tooth 30', stage: 'Proposed', date: shiftDate(7), price: 1420 },
-  { id: 'tp3', patientId: 'p3', procedure: 'Initial exam & hygiene', stage: 'In progress', date: shiftDate(0), price: 285 },
-  { id: 'tp4', patientId: 'p5', procedure: 'Composite filling · Tooth 14', stage: 'In progress', date: shiftDate(4), price: 340 }
-];
 
 function treatmentsPage() {
   const query = searchQuery.toLowerCase();
@@ -840,18 +872,6 @@ function treatmentsPage() {
     <div class="toolbar"><label class="search-box"><span aria-hidden="true">⌕</span><input id="page-search" type="search" aria-label="Search treatment plans" placeholder="Search patient, procedure or stage…" value="${safe(searchQuery)}"></label><span class="text-link">${matches.length} plans</span></div>
     <div class="table-wrap"><table class="treatment-table"><thead><tr><th>PATIENT</th><th>PROCEDURE</th><th>STAGE</th><th>NEXT VISIT</th><th>ESTIMATE</th><th>ACTION</th></tr></thead><tbody>${rows || `<tr><td colspan="6" class="table-empty">${query ? 'No plans match your search in this tab.' : `No ${treatmentView} plans yet.`}</td></tr>`}</tbody></table></div>`;
 }
-
-const seedInvoices = [
-  { id: 'INV-2048', patientId: 'p1', date: shiftDate(0), service: 'Routine cleaning & exam', total: 185, status: 'Paid' },
-  { id: 'INV-2047', patientId: 'p3', date: shiftDate(-1), service: 'New patient exam & X-rays', total: 265, status: 'Due' },
-  { id: 'INV-2046', patientId: 'p2', date: shiftDate(-2), service: 'Consultation', total: 95, status: 'Paid' },
-  { id: 'INV-2045', patientId: 'p5', date: shiftDate(-3), service: 'Composite filling', total: 340, status: 'Due' },
-  { id: 'INV-2044', patientId: 'p4', date: shiftDate(-5), service: 'Hygiene visit', total: 155, status: 'Paid' }
-];
-
-const seedPayments = seedInvoices
-  .filter((invoice) => invoice.status === 'Paid')
-  .map((invoice) => ({ id: `seed-${invoice.id}`, invoiceId: invoice.id, date: invoice.date, amount: invoice.total, method: 'Sample payment' }));
 
 function billingPage() {
   const visibleInvoices = data.invoices.filter((invoice) => {
@@ -945,7 +965,7 @@ function billingPage() {
   return `${pageHeading('PRACTICE FINANCES', 'Billing', 'Track charges, collections, patient balances, and due dates.', '<button class="button" data-action="export-billing">↓ Export invoices</button><button class="button" data-action="export-payments">↓ Export payments</button><button class="button button-primary" data-action="add-invoice">＋ Create invoice</button>')}
     <div class="billing-highlight"><div class="billing-box"><span>Total charged</span><strong>${moneyPrecise(chargedTotal)}</strong><small>Across ${data.invoices.length} invoices</small></div><div class="billing-box"><span>Paid so far</span><strong>${moneyPrecise(paidTotal)}</strong><small>Payments applied to invoices</small></div><div class="billing-box"><span>Still owed</span><strong>${moneyPrecise(dueTotal)}</strong><small>${data.invoices.filter((invoice) => invoiceBalance(invoice) > 0).length} open invoices</small></div><div class="billing-box overdue-box"><span>Past due</span><strong>${moneyPrecise(overdueTotal)}</strong><small>${overdueInvoices.length} overdue invoices</small></div></div>
     <div class="chart-tabs billing-tabs" role="tablist" aria-label="Billing records"><button role="tab" class="chart-tab ${billingView === 'accounts' ? 'active' : ''}" aria-selected="${billingView === 'accounts'}" data-billing-view="accounts">Patient accounts</button><button role="tab" class="chart-tab ${billingView === 'invoices' ? 'active' : ''}" aria-selected="${billingView === 'invoices'}" data-billing-view="invoices">Invoices</button><button role="tab" class="chart-tab ${billingView === 'payments' ? 'active' : ''}" aria-selected="${billingView === 'payments'}" data-billing-view="payments">Payments</button><button role="tab" class="chart-tab ${billingView === 'history' ? 'active' : ''}" aria-selected="${billingView === 'history'}" data-billing-view="history">History</button></div>
-    <div class="billing-content">${billingContent}</div><p class="demo-warning">Demo only: payments are not connected to a payment processor. Insurance contributions are estimates, not claim adjudication. New invoices default to a due date 30 days after issue.</p>`;
+    <div class="billing-content">${billingContent}</div><p class="demo-warning">Invoices default to a due date 30 days after issue; confirm external card or insurance settlements as received.</p>`;
 }
 
 function billingPatientPage() {
@@ -982,27 +1002,6 @@ function billingPatientPage() {
     ${tabs}<div class="billing-content">${content}</div>`;
 }
 
-const seedInventory = [
-  { id: 'product-gloves', sku: 'PPE-1001', name: 'Nitrile exam gloves', category: 'PPE · Box of 100', quantity: 24, unit: 'boxes', targetStock: 32, reorderPoint: 8, unitCost: 8.75, supplierId: 'supplier-northstar', location: 'Sterile storage · Shelf A' },
-  { id: 'product-resin', sku: 'RES-2001', name: 'Composite resin', category: 'Restorative · Syringe', quantity: 8, unit: 'syringes', targetStock: 25, reorderPoint: 6, unitCost: 31.5, supplierId: 'supplier-pacific', location: 'Clinical cabinet · Drawer 2' },
-  { id: 'product-lidocaine', sku: 'ANE-3001', name: 'Lidocaine 2%', category: 'Anesthetic · Cartridge', quantity: 42, unit: 'cartridges', targetStock: 62, reorderPoint: 16, unitCost: 2.4, supplierId: 'supplier-pacific', location: 'Locked medication cabinet' },
-  { id: 'product-cups', sku: 'HYG-4001', name: 'Polishing cups', category: 'Hygiene · Pack of 100', quantity: 3, unit: 'packs', targetStock: 17, reorderPoint: 4, unitCost: 12, supplierId: 'supplier-dental', location: 'Hygiene room · Shelf B' },
-  { id: 'product-pouches', sku: 'STR-5001', name: 'Sterilization pouches', category: 'Sterilization · Medium', quantity: 16, unit: 'boxes', targetStock: 31, reorderPoint: 8, unitCost: 11, supplierId: 'supplier-dental', location: 'Sterilization room' },
-  { id: 'product-alginate', sku: 'IMP-6001', name: 'Alginate impression', category: 'Impressions · 1 lb bag', quantity: 11, unit: 'bags', targetStock: 24, reorderPoint: 6, unitCost: 18, supplierId: 'supplier-northstar', location: 'Clinical cabinet · Drawer 4' }
-];
-
-const seedSuppliers = [
-  { id: 'supplier-northstar', name: 'Northstar Dental Supply', contact: 'Morgan Lee', email: 'orders@northstar.example', phone: '(800) 555-0101', accountNumber: 'NS-2841', terms: 'Net 30', address: '1200 Dental Way, San Francisco, CA', notes: 'Demo supplier record.' },
-  { id: 'supplier-pacific', name: 'Pacific Clinical Materials', contact: 'Jamie Rivera', email: 'sales@pacific.example', phone: '(800) 555-0127', accountNumber: 'PCM-1077', terms: 'Net 15', address: '82 Harbor Road, Oakland, CA', notes: 'Demo supplier record.' },
-  { id: 'supplier-dental', name: 'Dental Essentials Co.', contact: 'Taylor Quinn', email: 'support@essentials.example', phone: '(800) 555-0164', accountNumber: 'DEC-3910', terms: 'Due on receipt', address: '450 Supply Avenue, San Jose, CA', notes: 'Demo supplier record.' }
-];
-
-const seedPurchases = [
-  { id: 'PUR-1042', supplierId: 'supplier-northstar', productId: 'product-gloves', reference: 'NS-INV-418', purchaseDate: shiftDate(-25), dueDate: shiftDate(-4), quantity: 12, receivedQuantity: 12, unitCost: 8.75, paidAmount: 40, payments: [{ id: 'SUP-PAY-1042', date: shiftDate(-20), amount: 40, method: 'Bank transfer', reference: 'TX-1042' }], lotNumber: 'GLV-2408', expiryDate: '2027-12-31', notes: 'Demo purchase history.' },
-  { id: 'PUR-1041', supplierId: 'supplier-pacific', productId: 'product-resin', reference: 'PCM-INV-281', purchaseDate: shiftDate(-8), dueDate: shiftDate(7), quantity: 4, receivedQuantity: 2, unitCost: 31.5, paidAmount: 0, payments: [], lotNumber: 'CR-8821', expiryDate: '2027-08-31', notes: 'Demo purchase history.' },
-  { id: 'PUR-1040', supplierId: 'supplier-dental', productId: 'product-pouches', reference: 'DEC-INV-901', purchaseDate: shiftDate(-15), dueDate: shiftDate(-1), quantity: 6, receivedQuantity: 6, unitCost: 11, paidAmount: 66, payments: [{ id: 'SUP-PAY-1040', date: shiftDate(-14), amount: 66, method: 'Card', reference: '' }], lotNumber: 'SP-7710', expiryDate: '', notes: 'Demo purchase history.' }
-];
-
 function normalizeInventory(items) {
   return items.map((item, index) => {
     const quantity = Math.max(0, Number(item.quantity) || 0);
@@ -1027,14 +1026,6 @@ function normalizeInventory(items) {
       level: Math.min(100, Math.round(quantity / targetStock * 100))
     };
   });
-}
-
-function createOpeningInventoryHistory(items) {
-  return items.map((item) => ({
-    id: `opening-${item.id}`, productId: item.id, date: dateKey(today),
-    type: 'Opening balance', quantityDelta: item.quantity, balanceAfter: item.quantity,
-    reference: '', lotNumber: '', expiryDate: '', note: 'Starting quantity when inventory tracking was set up.'
-  }));
 }
 
 function supplierById(id) {
@@ -1099,7 +1090,7 @@ function inventoryPage() {
   if (inventoryView === 'purchases') content = inventoryPurchasesView(query);
   if (inventoryView === 'history') content = inventoryHistoryView(query);
   return `${pageHeading('PRACTICE OPERATIONS', 'Inventory & purchasing', 'Manage products, suppliers, incoming stock, vendor bills, and stock history.', actions[inventoryView])}
-    ${tabs}${content}<p class="demo-warning">Supplier balances are calculated from purchase records entered here. This demo does not send orders, process payments, or replace accounting software.</p>`;
+    ${tabs}${content}<p class="demo-warning">Supplier balances and stock levels update automatically from purchase bills, deliveries, and vendor payments.</p>`;
 }
 
 function inventoryProductsView(query) {
@@ -1239,7 +1230,7 @@ function teamPage() {
     : `<section class="panel access-panel"><div class="panel-header"><div><h2>Role overview</h2><p>Enforced access levels for Accounting &amp; clinic workflows</p></div></div><div class="role-grid"><article><strong>Practice owner</strong><span>Full financial controls: expenses, category budgets, starting balances, tax/commission rates, and goal deletions.</span></article><article><strong>Front desk</strong><span>Scheduling, patient billing, operational expenses, recurring bills, and goal contributions.</span></article><article><strong>Clinical providers</strong><span>Appointments and assigned patient chart documentation (read-only view of Accounting).</span></article></div></section>`;
   return `${pageHeading('PRACTICE ADMINISTRATION', 'Team & access', 'Staff directory, active operator switcher, and enforced accounting permissions.', '<button class="button button-primary" data-action="invite-staff">＋ Add team member</button>')}
     ${teamTabs}${teamContent}
-    <p class="demo-warning">Switch the active operator above (or in the topbar account menu) to test role permissions and named audit attribution.</p>`;
+    <p class="demo-warning">Switch the active operator above (or in the topbar account menu) to change role permissions and audit attribution.</p>`;
 }
 
 function buildReportBuckets(period, endDate) {
@@ -1418,7 +1409,7 @@ function reportsPage() {
     </div>
     <div class="metrics-grid">${metrics.map(([label, value, detail]) => `<article class="metric-card"><div class="metric-top">${label}</div><div class="metric-value">${value}</div><div class="metric-foot">${detail}</div></article>`).join('')}</div>
     ${reportTabs}${reportContent}
-    <p class="demo-warning">Reports use fictional browser records. Billed charges are not the same as cash received. Patient volume counts completed visits and distinct patients; this prototype is not a bookkeeping or tax system.</p>`;
+    <p class="demo-warning">Revenue reflects invoice issue dates; collections reflect net patient payments received after reversals.</p>`;
 }
 
 const EXPENSE_CATEGORIES = [
@@ -1442,21 +1433,21 @@ const GOAL_TYPES = [
 ];
 
 const DEFAULT_EXPENSE_BUDGETS = {
-  Rent: 2500,
-  'Bills & utilities': 420,
-  Transport: 200,
-  'Food & cleaning': 320,
-  Renovations: 750,
-  'Employee salaries': 4300,
-  'Supplies & lab': 350,
-  'Other operational': 200
+  Rent: 0,
+  'Bills & utilities': 0,
+  Transport: 0,
+  'Food & cleaning': 0,
+  Renovations: 0,
+  'Employee salaries': 0,
+  'Supplies & lab': 0,
+  'Other operational': 0
 };
 
 const DEFAULT_ACCOUNTING_SETTINGS = {
-  openingCash: 1200,
-  openingBank: 8400,
-  taxReserveRate: 15,
-  commissionRate: 18
+  openingCash: 0,
+  openingBank: 0,
+  taxReserveRate: 0,
+  commissionRate: 0
 };
 
 function normalizeAccountingExpenses(list) {
@@ -1475,7 +1466,7 @@ function normalizeAccountingGoalEntries(list) {
 }
 
 function activeOperator() {
-  const staffList = Array.isArray(data?.staff) && data.staff.length ? data.staff : seedStaff;
+  const staffList = Array.isArray(data?.staff) && data.staff.length ? data.staff : createDefaultStaff();
   return staffList.find((member) => member.id === data?.accountingOperatorId) || staffList[0];
 }
 
@@ -1491,59 +1482,121 @@ function isCashMethod(method) {
   return String(method || '').trim().toLowerCase() === 'cash';
 }
 
-async function syncAccountingFromServer() {
+async function syncClinicFromServer() {
   try {
-    const res = await fetch('/api/accounting');
+    const res = await fetch(apiUrl('/api/clinic'), {
+      headers: apiHeaders()
+    });
+    if (res.status === 401 && PHP_AUTH_MODE) {
+      window.location.reload();
+      return;
+    }
     if (!res.ok) return;
     const payload = await res.json();
     if (!payload.ok) return;
-    if (payload.state) {
-      data.accountingExpenses = normalizeAccountingExpenses(payload.state.accountingExpenses || data.accountingExpenses);
-      data.accountingGoals = Array.isArray(payload.state.accountingGoals) ? payload.state.accountingGoals : data.accountingGoals;
-      data.accountingGoalEntries = normalizeAccountingGoalEntries(payload.state.accountingGoalEntries || data.accountingGoalEntries);
-      data.accountingBudgets = { ...DEFAULT_EXPENSE_BUDGETS, ...(payload.state.accountingBudgets || {}) };
-      data.accountingSettings = { ...DEFAULT_ACCOUNTING_SETTINGS, ...(payload.state.accountingSettings || {}) };
-      data.accountingAudit = Array.isArray(payload.state.accountingAudit) ? payload.state.accountingAudit : data.accountingAudit;
+    if (payload.state && typeof payload.state === 'object') {
+      const incoming = payload.state;
+      const base = emptyWorkspaceData();
+      data = {
+        ...base,
+        ...incoming,
+        patients: Array.isArray(incoming.patients) ? incoming.patients : [],
+        appointments: Array.isArray(incoming.appointments) ? incoming.appointments : [],
+        invoices: Array.isArray(incoming.invoices) ? incoming.invoices : [],
+        inventory: normalizeInventory(Array.isArray(incoming.inventory) ? incoming.inventory : []),
+        suppliers: Array.isArray(incoming.suppliers) ? incoming.suppliers : [],
+        purchases: Array.isArray(incoming.purchases) ? incoming.purchases : [],
+        inventoryHistory: Array.isArray(incoming.inventoryHistory) ? incoming.inventoryHistory : [],
+        patientCharts: incoming.patientCharts && typeof incoming.patientCharts === 'object' ? incoming.patientCharts : {},
+        clinicalNotes: Array.isArray(incoming.clinicalNotes) ? incoming.clinicalNotes : [],
+        imaging: Array.isArray(incoming.imaging) ? incoming.imaging : [],
+        prescriptions: Array.isArray(incoming.prescriptions) ? incoming.prescriptions : [],
+        staff: Array.isArray(incoming.staff) && incoming.staff.length ? incoming.staff : createDefaultStaff(),
+        payments: Array.isArray(incoming.payments) ? incoming.payments : [],
+        paymentReversals: Array.isArray(incoming.paymentReversals) ? incoming.paymentReversals : [],
+        billingAudit: Array.isArray(incoming.billingAudit) ? incoming.billingAudit : [],
+        accountingExpenses: normalizeAccountingExpenses(Array.isArray(incoming.accountingExpenses) ? incoming.accountingExpenses : []),
+        accountingGoals: Array.isArray(incoming.accountingGoals) ? incoming.accountingGoals : [],
+        accountingGoalEntries: normalizeAccountingGoalEntries(Array.isArray(incoming.accountingGoalEntries) ? incoming.accountingGoalEntries : []),
+        accountingBudgets: { ...DEFAULT_EXPENSE_BUDGETS, ...(incoming.accountingBudgets && typeof incoming.accountingBudgets === 'object' ? incoming.accountingBudgets : {}) },
+        accountingSettings: { ...DEFAULT_ACCOUNTING_SETTINGS, ...(incoming.accountingSettings && typeof incoming.accountingSettings === 'object' ? incoming.accountingSettings : {}) },
+        accountingAudit: Array.isArray(incoming.accountingAudit) ? incoming.accountingAudit : [],
+        accountingOperatorId: typeof incoming.accountingOperatorId === 'string' && incoming.accountingOperatorId ? incoming.accountingOperatorId : 's1',
+        communications: Array.isArray(incoming.communications) ? incoming.communications : [],
+        treatmentPlans: Array.isArray(incoming.treatmentPlans) ? incoming.treatmentPlans : []
+      };
+      if (payload.profile && typeof payload.profile === 'object' && payload.profile.name) {
+        profile = {
+          name: String(payload.profile.name).trim() || DEFAULT_PROFILE.name,
+          email: typeof payload.profile.email === 'string' ? payload.profile.email : DEFAULT_PROFILE.email,
+          phone: typeof payload.profile.phone === 'string' ? payload.profile.phone : '',
+          photo: typeof payload.profile.photo === 'string' ? payload.profile.photo : ''
+        };
+        localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile));
+      }
+      if (payload.preferences && typeof payload.preferences === 'object') {
+        preferences = {
+          billingReminders: typeof payload.preferences.billingReminders === 'boolean' ? payload.preferences.billingReminders : DEFAULT_PREFERENCES.billingReminders,
+          appointmentReminders: typeof payload.preferences.appointmentReminders === 'boolean' ? payload.preferences.appointmentReminders : DEFAULT_PREFERENCES.appointmentReminders,
+          weeklySummary: typeof payload.preferences.weeklySummary === 'boolean' ? payload.preferences.weeklySummary : DEFAULT_PREFERENCES.weeklySummary
+        };
+        localStorage.setItem(PREFERENCES_STORAGE_KEY, JSON.stringify(preferences));
+      }
       localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
       accountingSyncStatus = 'synced';
       accountingSyncLabel = `Synced · ${payload.updatedBy || 'Practice DB'}`;
-      if (activePage === 'accounting' || activePage === 'overview') render();
-    } else if (canWriteAccounting()) {
-      await syncAccountingToServer('bootstrap');
+      render();
+    } else {
+      const hasLocalRecords = (data.patients?.length || 0) > 0 ||
+        (data.appointments?.length || 0) > 0 ||
+        (data.invoices?.length || 0) > 0 ||
+        (data.accountingExpenses?.length || 0) > 0 ||
+        (data.accountingGoals?.length || 0) > 0 ||
+        (data.inventory?.length || 0) > 0;
+      if (hasLocalRecords) {
+        await syncClinicToServer('bootstrap');
+      } else {
+        accountingSyncStatus = 'synced';
+        accountingSyncLabel = 'Database connected';
+        const badge = document.getElementById('accounting-sync-pill');
+        if (badge) {
+          badge.className = `accounting-sync-pill ${accountingSyncStatus}`;
+          badge.textContent = accountingSyncLabel;
+        }
+      }
     }
   } catch {
     accountingSyncStatus = 'local';
-    accountingSyncLabel = 'Local storage mode';
+    accountingSyncLabel = 'Local cache mode';
   }
 }
 
-async function syncAccountingToServer(scope = 'general') {
+async function syncClinicToServer(scope = 'general') {
   const operator = activeOperator();
   accountingSyncStatus = 'syncing';
   accountingSyncLabel = 'Syncing to DB…';
   try {
-    const res = await fetch('/api/accounting', {
+    const res = await fetch(apiUrl('/api/clinic'), {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: apiHeaders({ 'content-type': 'application/json' }),
       body: JSON.stringify({
-        scope,
+        scope: scope || 'general',
         actorName: operator.name,
         actorRole: operator.role,
-        state: {
-          accountingExpenses: data.accountingExpenses || [],
-          accountingGoals: data.accountingGoals || [],
-          accountingGoalEntries: data.accountingGoalEntries || [],
-          accountingBudgets: data.accountingBudgets || { ...DEFAULT_EXPENSE_BUDGETS },
-          accountingSettings: data.accountingSettings || { ...DEFAULT_ACCOUNTING_SETTINGS },
-          accountingAudit: data.accountingAudit || []
-        }
+        state: data,
+        profile,
+        preferences
       })
     });
+    if (res.status === 401 && PHP_AUTH_MODE) {
+      window.location.reload();
+      return;
+    }
     const payload = await res.json();
     if (!res.ok || !payload.ok) {
       accountingSyncStatus = 'error';
       accountingSyncLabel = payload.error || 'DB sync error';
-      showToast(payload.error || 'Could not sync accounting change to the database.');
+      showToast(payload.error || 'Could not sync change to the database.');
     } else {
       accountingSyncStatus = 'synced';
       accountingSyncLabel = `Synced · ${operator.name}`;
@@ -1558,6 +1611,31 @@ async function syncAccountingToServer(scope = 'general') {
       badge.className = `accounting-sync-pill ${accountingSyncStatus}`;
       badge.textContent = accountingSyncLabel;
     }
+  }
+}
+
+async function syncAccountingToServer(scope = 'general') {
+  const operator = activeOperator();
+  try {
+    await fetch(apiUrl('/api/accounting'), {
+      method: 'POST',
+      headers: apiHeaders({ 'content-type': 'application/json' }),
+      body: JSON.stringify({
+        scope,
+        actorName: operator.name,
+        actorRole: operator.role,
+        state: {
+          accountingExpenses: data.accountingExpenses || [],
+          accountingGoals: data.accountingGoals || [],
+          accountingGoalEntries: data.accountingGoalEntries || [],
+          accountingBudgets: data.accountingBudgets || { ...DEFAULT_EXPENSE_BUDGETS },
+          accountingSettings: data.accountingSettings || { ...DEFAULT_ACCOUNTING_SETTINGS },
+          accountingAudit: data.accountingAudit || []
+        }
+      })
+    });
+  } catch {
+    // Clinic workspace sync already surfaces offline/error notifications.
   }
 }
 
@@ -1576,61 +1654,6 @@ function shiftMonthKey(monthKey, delta) {
   const [year, month] = monthKey.split('-').map(Number);
   const d = new Date(year, month - 1 + delta, 15, 12);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-}
-
-function monthDate(monthsAgo, preferredDay = 1) {
-  const base = new Date(today.getFullYear(), today.getMonth() - monthsAgo, 1, 12);
-  const maxDay = new Date(base.getFullYear(), base.getMonth() + 1, 0, 12).getDate();
-  const cappedDay = monthsAgo === 0 ? Math.min(preferredDay, today.getDate()) : Math.min(preferredDay, maxDay);
-  return dateKey(new Date(base.getFullYear(), base.getMonth(), Math.max(1, cappedDay), 12));
-}
-
-function createSeedAccountingExpenses() {
-  return [
-    { id: 'exp-1', title: 'Clinic space lease', category: 'Rent', vendor: 'Bayview Medical Properties', date: monthDate(0, 1), dueDate: monthDate(0, 1), amount: 2450, status: 'Paid', method: 'Bank transfer', recurring: 'Monthly', notes: 'Monthly suite rent', receipts: [] },
-    { id: 'exp-2', title: 'Staff payroll — clinical & front desk', category: 'Employee salaries', vendor: 'Meba Dental Payroll', date: monthDate(0, 5), dueDate: monthDate(0, 5), amount: 4200, status: 'Paid', method: 'Bank transfer', recurring: 'Monthly', notes: 'Bi-monthly salaries and hygiene coverage', receipts: [] },
-    { id: 'exp-3', title: 'Electricity, water & clinic internet', category: 'Bills & utilities', vendor: 'Metro Utilities & Fiber', date: monthDate(0, 8), dueDate: monthDate(0, 8), amount: 385, status: 'Paid', method: 'Auto-debit', recurring: 'Monthly', notes: 'Power, water, autoclave line & fiber', receipts: [] },
-    { id: 'exp-4', title: 'Sterile laundry & operatory cleaning', category: 'Food & cleaning', vendor: 'PureCare Clinic Services', date: monthDate(0, 10), dueDate: monthDate(0, 10), amount: 290, status: 'Paid', method: 'Card', recurring: 'Monthly', notes: 'Sanitation supplies & staff breakroom coffee/lunch', receipts: [] },
-    { id: 'exp-5', title: 'Home visit mileage & courier delivery', category: 'Transport', vendor: 'CityMed Courier & Fuel', date: monthDate(0, 12), dueDate: monthDate(0, 12), amount: 145, status: 'Paid', method: 'Cash', recurring: 'One-time', notes: 'Lab case pickups & mobile visit transit', receipts: [] },
-    { id: 'exp-6', title: 'Reception desk cabinetry refresh', category: 'Renovations', vendor: 'Harbor Millwork', date: monthDate(0, 14), dueDate: addDateDays(dateKey(today), -1), amount: 650, status: 'Pending', method: 'Bank transfer', recurring: 'One-time', notes: 'Scheduled final fixture payment', receipts: [] },
-    { id: 'exp-7', title: 'Clinic space lease', category: 'Rent', vendor: 'Bayview Medical Properties', date: monthDate(1, 1), dueDate: monthDate(1, 1), amount: 2450, status: 'Paid', method: 'Bank transfer', recurring: 'Monthly', notes: 'Monthly suite rent', receipts: [] },
-    { id: 'exp-8', title: 'Staff payroll — clinical & front desk', category: 'Employee salaries', vendor: 'Meba Dental Payroll', date: monthDate(1, 5), dueDate: monthDate(1, 5), amount: 4100, status: 'Paid', method: 'Bank transfer', recurring: 'Monthly', notes: 'Monthly payroll', receipts: [] },
-    { id: 'exp-9', title: 'Electricity, water & clinic internet', category: 'Bills & utilities', vendor: 'Metro Utilities & Fiber', date: monthDate(1, 9), dueDate: monthDate(1, 9), amount: 362, status: 'Paid', method: 'Auto-debit', recurring: 'Monthly', notes: 'Monthly utility bill', receipts: [] },
-    { id: 'exp-10', title: 'Operatory deep clean & breakroom stock', category: 'Food & cleaning', vendor: 'PureCare Clinic Services', date: monthDate(1, 14), dueDate: monthDate(1, 14), amount: 265, status: 'Paid', method: 'Card', recurring: 'Monthly', notes: 'Cleaning crew and staff pantry', receipts: [] },
-    { id: 'exp-11', title: 'Lab transport & staff parking', category: 'Transport', vendor: 'Metro Transit & Courier', date: monthDate(1, 18), dueDate: monthDate(1, 18), amount: 120, status: 'Paid', method: 'Cash', recurring: 'One-time', notes: 'Monthly courier & transit passes', receipts: [] },
-    { id: 'exp-12', title: 'Clinic space lease', category: 'Rent', vendor: 'Bayview Medical Properties', date: monthDate(2, 1), dueDate: monthDate(2, 1), amount: 2450, status: 'Paid', method: 'Bank transfer', recurring: 'Monthly', notes: 'Monthly suite rent', receipts: [] },
-    { id: 'exp-13', title: 'Staff payroll — clinical & front desk', category: 'Employee salaries', vendor: 'Meba Dental Payroll', date: monthDate(2, 5), dueDate: monthDate(2, 5), amount: 4050, status: 'Paid', method: 'Bank transfer', recurring: 'Monthly', notes: 'Monthly payroll', receipts: [] },
-    { id: 'exp-14', title: 'Waiting room lighting upgrade', category: 'Renovations', vendor: 'BrightSpace Contractors', date: monthDate(2, 16), dueDate: monthDate(2, 16), amount: 890, status: 'Paid', method: 'Check', recurring: 'One-time', notes: 'LED acoustic ceiling fixtures', receipts: [] }
-  ];
-}
-
-function createSeedAccountingGoals() {
-  return [
-    { id: 'goal-loan', name: 'Dental Chair & Imaging Equipment Loan', type: 'Loan payment', targetAmount: 18000, openingAmount: 6400, monthlyTarget: 950, interestRate: 6.5, dueDate: addDateDays(dateKey(today), 365), status: 'Active', notes: 'Fixed equipment financing payoff target' },
-    { id: 'goal-insurance', name: 'Annual Practice & Malpractice Insurance', type: 'Insurance', targetAmount: 4800, openingAmount: 1600, monthlyTarget: 400, interestRate: 0, dueDate: addDateDays(dateKey(today), 210), status: 'Active', notes: 'Reserve fund for annual renewal' },
-    { id: 'goal-savings', name: 'Clinic Emergency & Expansion Savings', type: 'Savings', targetAmount: 15000, openingAmount: 4800, monthlyTarget: 850, interestRate: 0, dueDate: addDateDays(dateKey(today), 300), status: 'Active', notes: '3-month operating reserve & new operatory fund' }
-  ];
-}
-
-function createSeedAccountingGoalEntries() {
-  return [
-    { id: 'ge-1', goalId: 'goal-loan', entryType: 'contribution', date: monthDate(0, 6), amount: 950, principalAmount: 887.42, interestAmount: 62.58, method: 'Bank transfer', note: 'Monthly loan installment', actorName: 'Dr. Mebalarisha H Paswet', actorRole: 'Practice owner' },
-    { id: 'ge-2', goalId: 'goal-insurance', entryType: 'contribution', date: monthDate(0, 7), amount: 400, method: 'Bank transfer', note: 'Monthly insurance reserve transfer', actorName: 'Dr. Mebalarisha H Paswet', actorRole: 'Practice owner' },
-    { id: 'ge-3', goalId: 'goal-savings', entryType: 'contribution', date: monthDate(0, 9), amount: 850, method: 'Bank transfer', note: 'Monthly savings allocation', actorName: 'Dr. Mebalarisha H Paswet', actorRole: 'Practice owner' },
-    { id: 'ge-4', goalId: 'goal-loan', entryType: 'contribution', date: monthDate(1, 6), amount: 950, principalAmount: 882.61, interestAmount: 67.39, method: 'Bank transfer', note: 'Monthly loan installment', actorName: 'Dr. Mebalarisha H Paswet', actorRole: 'Practice owner' },
-    { id: 'ge-5', goalId: 'goal-insurance', entryType: 'contribution', date: monthDate(1, 7), amount: 400, method: 'Bank transfer', note: 'Monthly insurance reserve transfer', actorName: 'Dr. Mebalarisha H Paswet', actorRole: 'Practice owner' },
-    { id: 'ge-6', goalId: 'goal-savings', entryType: 'contribution', date: monthDate(1, 9), amount: 850, method: 'Bank transfer', note: 'Monthly savings allocation', actorName: 'Dr. Mebalarisha H Paswet', actorRole: 'Practice owner' },
-    { id: 'ge-7', goalId: 'goal-loan', entryType: 'contribution', date: monthDate(2, 6), amount: 950, principalAmount: 877.83, interestAmount: 72.17, method: 'Bank transfer', note: 'Monthly loan installment', actorName: 'Dr. Mebalarisha H Paswet', actorRole: 'Practice owner' },
-    { id: 'ge-8', goalId: 'goal-savings', entryType: 'contribution', date: monthDate(2, 9), amount: 700, method: 'Bank transfer', note: 'Monthly savings allocation', actorName: 'Dr. Mebalarisha H Paswet', actorRole: 'Practice owner' }
-  ];
-}
-
-function createSeedAccountingAudit() {
-  return [
-    { id: 'acc-audit-1', date: monthDate(0, 1), action: 'Expense recorded', recordType: 'Expense', recordId: 'exp-1', details: 'Clinic space lease · Rent · $2,450.00 (Paid)', actorName: 'Dr. Mebalarisha H Paswet', actorRole: 'Practice owner' },
-    { id: 'acc-audit-2', date: monthDate(0, 6), action: 'Goal payment recorded', recordType: 'Goal', recordId: 'goal-loan', details: 'Dental Chair & Imaging Equipment Loan · $950.00 ($887.42 principal + $62.58 interest)', actorName: 'Dr. Mebalarisha H Paswet', actorRole: 'Practice owner' },
-    { id: 'acc-audit-3', date: monthDate(0, 9), action: 'Goal contribution recorded', recordType: 'Goal', recordId: 'goal-savings', details: 'Clinic Emergency & Expansion Savings · $850.00 toward $15,000.00 target', actorName: 'Dr. Mebalarisha H Paswet', actorRole: 'Practice owner' }
-  ];
 }
 
 function auditAccounting(action, recordType, recordId, details, dateStr = dateKey(today)) {
@@ -2335,7 +2358,7 @@ function accountingPage() {
             <button type="button" class="text-link" data-accounting-view="expenses">Manage →</button>
           </div>
         </div>
-        <div class="accounting-category-list">${categoryRows}</div>
+        <div class="accounting-category-list">${categoryRows || '<div class="empty-state">No category budgets or expenses recorded yet. Use "Set budgets" or "Add expense" to begin.</div>'}</div>
       </section>
     </div>
     <div class="panel-header" style="background:#fff;border:1px solid var(--line);border-radius:10px 10px 0 0;"><div><h2>Goals, loan payoffs &amp; insurance targets</h2><p>Track cumulative progress, loan principal vs. interest, and reserve withdrawals</p></div>${owner ? '<button type="button" class="button button-small" data-action="add-goal">＋ New goal / target</button>' : ''}</div>
@@ -2542,7 +2565,7 @@ function accountingPage() {
     ${kpiCards}
     ${tabs}
     ${content}
-    <p class="demo-warning">Synced with practice database and local browser backup. Every change is attributed to the active operator (${safe(operator.name)} · ${safe(operator.role)}).</p>`;
+    <p class="demo-warning">Synced with practice database. Every change is attributed to the active operator (${safe(operator.name)} · ${safe(operator.role)}).</p>`;
 }
 
 function profilePage() {
@@ -2568,51 +2591,50 @@ function profilePage() {
             <label class="field"><span>Phone number</span><input name="phone" type="tel" value="${safe(profile.phone)}" maxlength="30" autocomplete="tel"></label>
           </div>
         </div>
-        <p class="profile-storage-note">Profile changes are saved in this browser only. They do not update a sign-in account.</p>
+        <p class="profile-storage-note">Profile changes sync with your practice database workspace.</p>
       </form>
       <aside class="panel account-info-panel">
-        <div class="panel-header"><div><h2>Account overview</h2><p>Your demo workspace details.</p></div></div>
+        <div class="panel-header"><div><h2>Account overview</h2><p>Practice workspace details.</p></div></div>
         <div class="account-info-row"><span>Role</span><strong>Practice owner</strong></div>
         <div class="account-info-row"><span>Practice</span><strong>Meba Dental Clinic</strong></div>
-        <div class="account-info-row"><span>Account status</span><strong>Demo workspace</strong></div>
-        <p class="profile-storage-note">This prototype has no connected identity provider or cloud profile.</p>
+        <div class="account-info-row"><span>Account status</span><strong>Active practice</strong></div>
+        <p class="profile-storage-note">Changes apply across clinic scheduling, billing, and accounting audit logs.</p>
       </aside>
     </div>`;
 }
 
 function settingsPage() {
-  return `${pageHeading('PREFERENCES', 'Settings', 'Manage your local reminders and account security options.', '<button class="button button-primary" type="submit" form="settings-form">Save preferences</button>')}
+  return `${pageHeading('PREFERENCES', 'Settings', 'Manage notification preferences and account options.', '<button class="button button-primary" type="submit" form="settings-form">Save preferences</button>')}
     <div class="settings-page-grid">
       <form class="panel settings-panel" id="settings-form">
-        <div class="panel-header"><div><h2>Notifications</h2><p>Preferences are saved in this browser.</p></div></div>
+        <div class="panel-header"><div><h2>Notifications</h2><p>Preferences sync with the clinic database.</p></div></div>
         <label class="settings-row">
           <span><strong>Billing reminders</strong><small>Show the payment reminder bell in the app header.</small></span>
           <input type="checkbox" name="billingReminders" ${preferences.billingReminders ? 'checked' : ''}>
         </label>
         <label class="settings-row">
-          <span><strong>Appointment reminders</strong><small>Save your preference for appointment reminders. No messages are sent in this demo.</small></span>
+          <span><strong>Appointment reminders</strong><small>Enable practice reminder workflows for upcoming visits.</small></span>
           <input type="checkbox" name="appointmentReminders" ${preferences.appointmentReminders ? 'checked' : ''}>
         </label>
         <label class="settings-row">
-          <span><strong>Weekly practice summary</strong><small>Save your preference for a weekly summary. Email delivery is not connected.</small></span>
+          <span><strong>Weekly practice summary</strong><small>Track weekly financial and appointment summary preference.</small></span>
           <input type="checkbox" name="weeklySummary" ${preferences.weeklySummary ? 'checked' : ''}>
         </label>
       </form>
       <section class="panel settings-panel security-panel">
-        <div class="panel-header"><div><h2>Account security</h2><p>Sign-in controls for your account.</p></div></div>
+        <div class="panel-header"><div><h2>Account security</h2><p>Account and contact settings.</p></div></div>
         <div class="settings-row security-email-row">
           <span><strong>Contact email</strong><small>${safe(profile.email || 'No email set')}</small></span>
           <button class="button button-quiet" type="button" data-page="profile">Edit profile</button>
         </div>
         <div class="settings-row">
-          <span><strong>Login email</strong><small>Verification is required to change a sign-in email.</small></span>
+          <span><strong>Login email</strong><small>Managed by your practice owner or identity provider.</small></span>
           <button class="button button-quiet" type="button" data-action="change-login-email">Change</button>
         </div>
         <div class="settings-row">
-          <span><strong>Password</strong><small>Use a secure password change flow for your account.</small></span>
+          <span><strong>Password</strong><small>Update credentials through your authentication provider.</small></span>
           <button class="button button-quiet" type="button" data-action="change-password">Change</button>
         </div>
-        <p class="profile-storage-note">Sign-in and verification are not connected in this demo. No password is requested or stored, and these controls will not claim a change was made.</p>
       </section>
     </div>`;
 }
@@ -2759,7 +2781,7 @@ function invoiceLineEditorMarkup(items, totals = {}) {
     ${field('tax', 'Tax / fees ($)', 'number', { min: '0', step: '0.01', value: totals.tax || 0 })}
     ${field('discount', 'Discount ($)', 'number', { min: '0', step: '0.01', value: totals.discount || 0 })}
     ${field('insuranceEstimate', 'Insurance contribution estimate ($)', 'number', { min: '0', step: '0.01', value: totals.insuranceEstimate || 0 })}
-    <p class="field-help full">The patient responsibility is item subtotal + tax − discount − estimated insurance. Confirm insurer payments separately; this demo does not submit or adjudicate claims.</p>
+    <p class="field-help full">Patient responsibility is item subtotal + tax − discount − estimated insurance. Confirm insurer settlements as received.</p>
     <div class="invoice-total-preview full" aria-live="polite"></div>
   </section>`;
 }
@@ -2827,7 +2849,7 @@ function printBillingDocument(invoice, payment = null) {
     ${payment ? `<p>Receipt date: ${safe(formatDate(payment.date, { month: 'long', day: 'numeric', year: 'numeric' }))}</p><p>Payment method: ${safe(payment.method)}</p>` : `<p>Invoice date: ${safe(formatDate(invoice.date, { month: 'long', day: 'numeric', year: 'numeric' }))} · Due: ${safe(formatDate(invoiceDueDate(invoice), { month: 'long', day: 'numeric', year: 'numeric' }))}</p>`}
     <table><thead><tr><th>Description</th><th>Qty</th><th>Unit fee</th><th>Amount</th></tr></thead><tbody>${lines.map((item) => `<tr><td>${safe(item.description)}</td><td>${safe(item.quantity)}</td><td>${moneyPrecise(item.unitPrice)}</td><td>${moneyPrecise(fromCents(Number(item.quantity) * toCents(item.unitPrice)))}</td></tr>`).join('')}</tbody></table>
     <dl><div><dt>Items subtotal</dt><dd>${moneyPrecise(subtotal)}</dd></div>${invoice.tax ? `<div><dt>Tax / fees</dt><dd>${moneyPrecise(invoice.tax)}</dd></div>` : ''}${invoice.discount ? `<div><dt>Discount</dt><dd>−${moneyPrecise(invoice.discount)}</dd></div>` : ''}${invoice.insuranceEstimate ? `<div><dt>Insurance estimate</dt><dd>−${moneyPrecise(invoice.insuranceEstimate)}</dd></div>` : ''}<div><dt>Patient responsibility</dt><dd>${moneyPrecise(invoice.total)}</dd></div>${payment ? `<div><dt>Payment received</dt><dd>${moneyPrecise(payment.amount)}</dd></div>${reversedAmount ? `<div><dt>Amount reversed</dt><dd>${moneyPrecise(reversedAmount)}</dd></div>` : ''}<div><dt>Net applied</dt><dd>${moneyPrecise(paymentNet(payment))}</dd></div><div><dt>Remaining balance</dt><dd>${moneyPrecise(invoiceBalance(invoice))}</dd></div>` : `<div><dt>Paid</dt><dd>${moneyPrecise(invoice.paidAmount || 0)}</dd></div><div><dt>Patient balance</dt><dd>${moneyPrecise(invoiceBalance(invoice))}</dd></div>`}</dl>
-    <p class="print-disclaimer">Demo record only · Not a tax invoice, insurance determination, or proof of processor settlement.</p>`;
+    <p class="print-disclaimer">Official practice billing record · Meba Dental Clinic.</p>`;
   if (!printSheet.isConnected) document.body.append(printSheet);
   window.print();
 }
@@ -2843,7 +2865,7 @@ function printPatientStatement(patientId) {
     <section class="print-patient"><strong>${safe(patient.name)}</strong><span>${safe(patient.phone || '')}</span><span>${safe(patient.email || '')}</span></section>
     <table><thead><tr><th>Invoice</th><th>Service</th><th>Issued</th><th>Due</th><th>Charged</th><th>Paid</th><th>Balance</th><th>Status</th></tr></thead><tbody>${invoices.map((invoice) => `<tr><td>${safe(invoice.id)}</td><td>${safe(invoice.service)}</td><td>${safe(invoice.date)}</td><td>${safe(invoiceDueDate(invoice))}</td><td>${moneyPrecise(invoice.total)}</td><td>${moneyPrecise(invoice.paidAmount || 0)}</td><td>${moneyPrecise(invoiceBalance(invoice))}</td><td>${safe(invoiceStatus(invoice))}</td></tr>`).join('')}</tbody></table>
     <dl><div><dt>Total charged</dt><dd>${moneyPrecise(sumMoney(invoices, (invoice) => invoice.total))}</dd></div><div><dt>Total paid</dt><dd>${moneyPrecise(sumMoney(invoices, (invoice) => invoice.paidAmount || 0))}</dd></div><div><dt>Balance owed</dt><dd>${moneyPrecise(sumMoney(invoices, invoiceBalance))}</dd></div></dl>
-    <p class="print-disclaimer">Demo record only · Not a tax invoice, insurance determination, or audited statement.</p>`;
+    <p class="print-disclaimer">Official patient account statement · Meba Dental Clinic.</p>`;
   if (!printSheet.isConnected) document.body.append(printSheet);
   window.print();
 }
@@ -2886,7 +2908,7 @@ function appointmentFields(appointment = {}, options = {}) {
     field('time', 'Start time', 'time', { value: appointment.time || '09:00', min: '08:00', max: '17:30' }) +
     field('duration', 'Duration', 'select', { options: [{ value: '30', label: '30 minutes' }, { value: '45', label: '45 minutes' }, { value: '60', label: '60 minutes' }, { value: '90', label: '90 minutes' }].map((option) => ({ ...option, selected: Number(option.value) === Number(appointment.duration || 30) })) }) +
     field('procedure', 'Procedure', 'text', { full: true, value: appointment.procedure || '', placeholder: 'e.g. Routine cleaning' }) +
-    field('provider', 'Provider', 'select', { full: true, options: [PRIMARY_PROVIDER, 'Dr. Marcus Reed', 'Jamie Park, RDH'].map((value) => ({ value, label: value, selected: value === appointment.provider || (!appointment.provider && value === PRIMARY_PROVIDER) })) }) +
+    field('provider', 'Provider', 'select', { full: true, options: [...new Set([...clinicProviders(), appointment.provider].filter(Boolean))].map((value) => ({ value, label: value, selected: value === appointment.provider || (!appointment.provider && value === clinicProviders()[0]) })) }) +
     field('visitType', 'Visit location', 'select', { full: true, options: ['Clinic', 'Home visit'].map((value) => ({ value, label: value, selected: value === visitType })) }) +
     field('address', 'Home visit address', 'text', { full: true, value: appointment.address || '', placeholder: 'Enter the visit address', hidden: visitType !== 'Home visit', required: visitType === 'Home visit' }) +
     field('accessNotes', 'Entry / parking instructions', 'textarea', { full: true, value: appointment.accessNotes || '', placeholder: 'Optional access or parking details', hidden: visitType !== 'Home visit', required: false }) +
@@ -3128,14 +3150,14 @@ function openModal(mode, recordId = '') {
     updateInvoiceDraftPreview();
   } else if (mode === 'payment') {
     const invoice = data.invoices.find((item) => item.id === recordId);
-    if (!invoice) return showFormError('This demo invoice could not be found.');
-    document.getElementById('modal-eyebrow').textContent = 'DEMO PAYMENT';
-    document.getElementById('modal-title').textContent = 'Record a sample payment';
+    if (!invoice) return showFormError('This invoice could not be found.');
+    document.getElementById('modal-eyebrow').textContent = 'INVOICE PAYMENT';
+    document.getElementById('modal-title').textContent = 'Record patient payment';
     document.getElementById('form-submit').innerHTML = 'Record payment';
     formFields.innerHTML = `<p class="payment-context full">${safe(patientById(invoice.patientId)?.name || 'Patient')} · ${safe(invoice.service)}<br>Due ${safe(formatDate(invoiceDueDate(invoice), { month: 'short', day: 'numeric', year: 'numeric' }))}<br>Balance remaining: <strong>${moneyPrecise(invoiceBalance(invoice))}</strong></p>` +
       field('amount', 'Payment amount ($)', 'number', { min: '0.01', max: invoiceBalance(invoice), step: '0.01', value: invoiceBalance(invoice) }) +
       field('date', 'Payment date', 'date', { value: dateKey(today) }) +
-      field('method', 'Payment method (demo)', 'select', { options: ['Card (demo)', 'Cash (demo)', 'Check (demo)', 'Bank transfer (demo)', 'Other (demo)'].map((value) => ({ value, label: value })) }) +
+      field('method', 'Payment method', 'select', { options: ['Card', 'Cash', 'Check', 'Bank transfer', 'Other'].map((value) => ({ value, label: value })) }) +
       field('reference', 'Payment reference (optional)', 'text', { required: false, placeholder: 'Receipt, check, or transaction reference' });
   } else if (mode === 'reverse-payment') {
     const payment = data.payments.find((item) => item.id === recordId);
@@ -3152,7 +3174,7 @@ function openModal(mode, recordId = '') {
     document.getElementById('modal-title').textContent = `Log follow-up · ${patientById(invoice.patientId)?.name || 'Patient'}`;
     submitButton.textContent = 'Save follow-up log';
     formFields.innerHTML = `<p class="payment-context full">${safe(invoice.id)} · ${safe(invoice.service)}<br>Balance: <strong>${moneyPrecise(invoiceBalance(invoice))}</strong> · Due ${safe(formatDate(invoiceDueDate(invoice), { month: 'short', day: 'numeric', year: 'numeric' }))}</p>` +
-      field('channel', 'Contact method', 'select', { options: ['Phone', 'Email (not sent)', 'In person', 'Other'].map((value) => ({ value, label: value })) }) +
+      field('channel', 'Contact method', 'select', { options: ['Phone', 'Email', 'In person', 'Other'].map((value) => ({ value, label: value })) }) +
       field('outcome', 'Outcome', 'select', { options: ['Reached patient', 'Left a message', 'Needs another follow-up', 'Payment promised', 'Payment arranged', 'Unable to reach'].map((value) => ({ value, label: value })) }) +
       field('note', 'Follow-up notes', 'textarea', { full: true, required: false, placeholder: 'Record next action or a promised payment date' });
   } else if (mode === 'recall') {
@@ -3163,7 +3185,7 @@ function openModal(mode, recordId = '') {
     document.getElementById('form-submit').innerHTML = 'Save contact log';
     formFields.innerHTML = field('channel', 'Contact method', 'select', { options: ['Phone', 'Email', 'In person', 'Other'].map((value) => ({ value, label: value })) }) +
       field('outcome', 'Outcome', 'select', { options: ['Reached patient', 'Left a message', 'Needs another follow-up', 'Appointment booked'].map((value) => ({ value, label: value })) }) +
-      field('note', 'Short note', 'textarea', { full: true, required: false, placeholder: 'Demo contact log only' });
+      field('note', 'Short note', 'textarea', { full: true, required: false, placeholder: 'Call outcome or next follow-up details' });
   } else if (mode === 'history') {
     const chart = data.patientCharts[activePatientId];
     document.getElementById('modal-eyebrow').textContent = 'PATIENT CHART';
@@ -3177,10 +3199,11 @@ function openModal(mode, recordId = '') {
     document.getElementById('modal-eyebrow').textContent = 'PATIENT CHART';
     document.getElementById('modal-title').textContent = 'Add a clinical note';
     document.getElementById('form-submit').innerHTML = 'Save note';
+    const authors = [...new Set([...clinicProviders(), ...(data?.staff || []).map((member) => member.name)].filter(Boolean))];
     formFields.innerHTML = field('type', 'Note type', 'select', { options: ['Progress note', 'Exam note', 'Consultation', 'Administrative'].map((value) => ({ value, label: value })) }) +
       field('date', 'Visit date', 'date', { value: dateKey(today) }) +
-      field('author', 'Author', 'select', { options: [PRIMARY_PROVIDER, 'Dr. Marcus Reed', 'Jamie Park, RDH'].map((value) => ({ value, label: value })) }) +
-      field('text', 'Note', 'textarea', { full: true, rows: 5, placeholder: 'Enter demo note text' });
+      field('author', 'Author', 'select', { options: authors.map((value) => ({ value, label: value })) }) +
+      field('text', 'Note', 'textarea', { full: true, rows: 5, placeholder: 'Enter clinical note text' });
   } else if (mode === 'imaging') {
     document.getElementById('modal-eyebrow').textContent = 'PATIENT CHART';
     document.getElementById('modal-title').textContent = 'Add imaging record';
@@ -3190,7 +3213,7 @@ function openModal(mode, recordId = '') {
       field('teeth', 'Tooth / region', 'text', { placeholder: 'e.g. 3–5 or full mouth', required: false }) +
       field('note', 'Record note', 'textarea', { full: true, rows: 3, required: false, placeholder: 'Optional description' }) +
       field('files', 'X-rays or scans', 'file', { full: true, required: false, multiple: true, accept: 'image/*,application/pdf,.dcm,.dicom,application/dicom' }) +
-      '<p class="field-help full">Supported: images, PDFs, and DICOM files. Multiple files can be selected. Use fictional demo files only.</p>';
+      '<p class="field-help full">Supported: images, PDFs, and DICOM files up to 15 MB each. Files sync with the clinic database.</p>';
   } else if (mode === 'prescription' || mode === 'edit-prescription') {
     const prescription = mode === 'edit-prescription'
       ? data.prescriptions.find((item) => item.id === recordId)
@@ -3233,14 +3256,14 @@ function openModal(mode, recordId = '') {
       field('directions', 'Patient directions', 'textarea', { full: true, rows: 3, required: false, value: prescription?.directions, placeholder: 'Enter only clinician-approved instructions' }) +
       field('notes', 'Record notes', 'textarea', { full: true, rows: 2, required: false, value: prescription?.notes, placeholder: 'Optional documentation note' }) +
       (prescription ? field('status', 'Record status', 'select', { full: true, options: ['Draft', 'Active', 'Completed', 'Discontinued'].map((value) => ({ value, label: value, selected: (prescription.status || 'Draft') === value })) }) : '') +
-      '<p class="field-help full">Fictional demo documentation only. This app does not check allergies, interactions, doses, or suitability and does not sign, send, or dispense prescriptions.</p>';
+      '<p class="field-help full">Medication documentation is saved to the patient record in the clinic database. Verify allergies and suitability clinically prior to prescribing.</p>';
   } else if (mode === 'staff') {
     document.getElementById('modal-eyebrow').textContent = 'TEAM & ACCESS';
     document.getElementById('modal-title').textContent = 'Add a team member';
-    document.getElementById('form-submit').innerHTML = 'Save demo team member';
+    document.getElementById('form-submit').innerHTML = 'Save team member';
     formFields.innerHTML = field('name', 'Full name', 'text', { full: true }) +
       field('email', 'Work email', 'email') +
-      field('role', 'Example role', 'select', { options: ['Dentist', 'Dental hygienist', 'Front desk', 'Practice owner'].map((value) => ({ value, label: value })) });
+      field('role', 'Role', 'select', { options: ['Dentist', 'Dental hygienist', 'Front desk', 'Practice owner'].map((value) => ({ value, label: value })) });
   } else if (mode === 'treatment-plan' || mode === 'edit-treatment-plan') {
     const plan = mode === 'edit-treatment-plan'
       ? data.treatmentPlans.find((item) => item.id === recordId)
@@ -3273,7 +3296,7 @@ function openModal(mode, recordId = '') {
     formFields.innerHTML = `<p class="payment-context full">${safe(patientById(plan.patientId)?.name || 'Patient')} · ${safe(plan.procedure)}<br>Procedure charge: <strong>${moneyPrecise(fromCents(toCents(plan.price)))}</strong></p>` +
       field('paymentAmount', 'Amount paid now ($)', 'number', { min: '0', max: fromCents(toCents(plan.price)), step: '0.01', value: '0' }) +
       field('dueDate', 'Balance due date', 'date', { value: addDateDays(dateKey(today), 30), min: dateKey(today) }) +
-      field('paymentMethod', 'Payment method (demo)', 'select', { options: ['Card (demo)', 'Cash (demo)', 'Check (demo)'].map((value) => ({ value, label: value })) }) +
+      field('paymentMethod', 'Payment method', 'select', { options: ['Card', 'Cash', 'Check', 'Bank transfer', 'Other'].map((value) => ({ value, label: value })) }) +
       '<p class="field-help full">The invoice will use the treatment plan fee. Any amount not paid now will remain owed until paid; the balance is due on the date above. A payment reminder appears in the app on the due date and while overdue.</p>' +
       field('completionNote', 'Completion note (required)', 'textarea', { full: true, rows: 4, placeholder: 'Summarize care completed and any issues or follow-up' });
   } else if (mode === 'complete-appointment') {
@@ -3286,7 +3309,7 @@ function openModal(mode, recordId = '') {
       field('charge', 'Final patient charge ($)', 'number', { min: '0', step: '0.01', value: appointment.fee ?? '' }) +
       field('paymentAmount', 'Amount paid now ($)', 'number', { min: '0', step: '0.01', value: '0' }) +
       field('dueDate', 'Balance due date', 'date', { value: addDateDays(dateKey(today), 30), min: dateKey(today) }) +
-      field('paymentMethod', 'Payment method (demo)', 'select', { options: ['Card (demo)', 'Cash (demo)', 'Check (demo)', 'Bank transfer (demo)', 'Other (demo)'].map((value) => ({ value, label: value })) }) +
+      field('paymentMethod', 'Payment method', 'select', { options: ['Card', 'Cash', 'Check', 'Bank transfer', 'Other'].map((value) => ({ value, label: value })) }) +
       '<p class="field-help full">Enter the agreed patient charge. Any payment is recorded now and the remaining balance is invoiced.</p>';
   } else if (mode === 'postpone-appointment' || mode === 'reschedule-appointment') {
     const appointment = data.appointments.find((item) => item.id === recordId);
@@ -3299,10 +3322,10 @@ function openModal(mode, recordId = '') {
       ? field('date', 'New date', 'date', { value: appointment.date, min: todayValue }) +
         field('time', 'New start time', 'time', { value: appointment.time, min: '08:00', max: '17:30' }) +
         field('reason', 'Reason', 'select', { full: true, options: scheduleReasonOptions() }) +
-        '<p class="field-help full">The previous date and time will be kept in the appointment history. No patient message will be sent in this demo.</p>'
+        '<p class="field-help full">The previous date and time will be kept in the appointment history.</p>'
       : field('reason', 'Reason for postponing', 'select', { full: true, options: scheduleReasonOptions() }) +
         field('note', 'Optional details', 'textarea', { full: true, required: false, placeholder: 'Add a short note' }) +
-        '<p class="field-help full">The appointment stays on the schedule as postponed until a new date is set. No patient message will be sent in this demo.</p>';
+        '<p class="field-help full">The appointment stays on the schedule as postponed until a new date is set.</p>';
   } else if (mode === 'edit-appointment') {
     const appointment = data.appointments.find((item) => item.id === editingAppointmentId);
     if (!appointment) return showFormError('This appointment could not be found.');
@@ -3344,7 +3367,7 @@ function openModal(mode, recordId = '') {
       field('notes', 'Notes (optional)', 'textarea', { full: true, required: false, rows: 2, value: expense?.notes, placeholder: 'Receipt reference, month covered, or breakdown' }) +
       existingReceiptsMarkup +
       field('receiptFiles', 'Attach receipt photos or PDFs (optional)', 'file', { full: true, required: false, multiple: true, accept: 'image/*,application/pdf' }) +
-      '<p class="field-help full">Receipts are stored locally in browser IndexedDB for instant preview and P&amp;L audits (images &amp; PDFs up to 15 MB each).</p>';
+      '<p class="field-help full">Receipts are uploaded securely to the clinic database for instant preview and P&amp;L audits (images &amp; PDFs up to 15 MB each).</p>';
   } else if (mode === 'view-receipts') {
     const expense = (data.accountingExpenses || []).find((item) => item.id === recordId);
     if (!expense) {
@@ -3366,7 +3389,7 @@ function openModal(mode, recordId = '') {
         if (!container || modalMode !== 'view-receipts' || modalRecordId !== recordId) return;
         container.innerHTML = loaded.map(({ rec, stored }) => {
           if (!stored?.blob) {
-            return `<div class="receipt-preview-card"><div><strong>${safe(rec.name)}</strong><div class="table-sub">File is stored on the original browser where it was uploaded.</div></div></div>`;
+            return `<div class="receipt-preview-card"><div><strong>${safe(rec.name)}</strong><div class="table-sub">Receipt file unavailable on server.</div></div></div>`;
           }
           const url = URL.createObjectURL(stored.blob);
           receiptPreviewUrls.push(url);
@@ -3586,10 +3609,9 @@ document.addEventListener('submit', (event) => {
       return;
     }
     if (!saveProfile(nextProfile)) return;
-    profile = nextProfile;
     profilePhotoDraft = null;
     render();
-    showToast('Profile saved in this browser.');
+    showToast('Profile saved and synced.');
     return;
   }
   if (form.id === 'settings-form') {
@@ -3600,9 +3622,8 @@ document.addEventListener('submit', (event) => {
       weeklySummary: form.elements.weeklySummary.checked
     };
     if (!savePreferences(nextPreferences)) return;
-    preferences = nextPreferences;
     render();
-    showToast('Preferences saved in this browser.');
+    showToast('Preferences saved and synced.');
   }
 });
 
@@ -4213,11 +4234,11 @@ document.addEventListener('click', (event) => {
       return;
     }
     if (action.dataset.action === 'change-login-email') {
-      showToast('Login email changes need a connected sign-in provider and verification. Nothing was changed.');
+      showToast('Contact your practice owner or authentication provider to update login email.');
       return;
     }
     if (action.dataset.action === 'change-password') {
-      showToast('Password changes need a connected sign-in provider. No password was requested or stored.');
+      showToast('Update your password through your practice administrator or sign-in provider.');
       return;
     }
     if (action.dataset.action === 'edit-invoice') {
@@ -4229,7 +4250,26 @@ document.addEventListener('click', (event) => {
     }
     if (action.dataset.action === 'sign-out') {
       setAccountDropdownOpen(false);
-      showToast('This demo has no sign-in session to end. Your clinic data remains saved in this browser.');
+      setSidebarOpen(false);
+      data.accountingOperatorId = 's1';
+      if (PHP_AUTH_MODE) {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+        } catch {
+          // Ignore storage unavailability during sign-out
+        }
+        fetch(apiUrl('/api/auth/sign-out'), {
+          method: 'POST',
+          headers: apiHeaders()
+        }).finally(() => {
+          window.location.reload();
+        });
+        showToast('Signing out…');
+      } else {
+        saveData('operator');
+        render();
+        showToast('Operator session reset to Practice owner.');
+      }
       return;
     }
     if (action.dataset.action === 'add-supply') openModal('supply');
@@ -4576,11 +4616,11 @@ document.getElementById('entry-form').addEventListener('submit', async (event) =
       const submitButton = document.getElementById('form-submit');
       submitButton.disabled = true;
       try {
-        await storeImagingFiles(selectedFiles.map((file, index) => ({ ...fileAttachments[index], blob: file })));
+        await storeImagingFiles(selectedFiles.map((file, index) => ({ ...fileAttachments[index], blob: file })), 'imaging');
         storedImagingFileIds = fileAttachments.map((file) => file.id);
       } catch (error) {
-        console.error('Unable to store uploaded imaging files in this browser.', error);
-        showFormError('The files could not be stored in this browser. Check available storage and try again.');
+        console.error('Unable to upload imaging files.', error);
+        showFormError(error?.message || 'The files could not be uploaded. Please try again.');
         return;
       } finally {
         submitButton.disabled = false;
@@ -4628,7 +4668,7 @@ document.getElementById('entry-form').addEventListener('submit', async (event) =
   } else if (modalMode === 'staff') {
     data.staff.unshift({
       id: `s${Date.now()}`, name: values.name.trim(), email: values.email.trim(),
-      role: values.role, status: 'Pending'
+      role: values.role, status: 'Active'
     });
     activePage = 'team';
   } else if (modalMode === 'treatment-plan' || modalMode === 'edit-treatment-plan') {
@@ -4744,7 +4784,7 @@ document.getElementById('entry-form').addEventListener('submit', async (event) =
       date: dateKey(today), channel: values.channel, outcome: values.outcome, note
     });
     auditBilling('Patient payment follow-up logged', 'Invoice', invoice.id,
-      `${values.channel}; ${values.outcome}${note ? `; ${note}` : ''}. No message was sent.`);
+      `${values.channel}; ${values.outcome}${note ? `; ${note}` : ''}.`);
     activePage = activePage === 'billing-patient' ? 'billing-patient' : 'billing';
   } else if (modalMode === 'reverse-payment') {
     const payment = data.payments.find((item) => item.id === modalRecordId);
@@ -4982,7 +5022,7 @@ document.getElementById('entry-form').addEventListener('submit', async (event) =
     const invoice = data.invoices.find((item) => item.id === modalRecordId);
     const amountValue = Number(values.amount);
     const amountCents = toCents(amountValue);
-    if (!invoice) return showFormError('This demo invoice could not be found.');
+    if (!invoice) return showFormError('This invoice could not be found.');
     if (!Number.isFinite(amountValue) || amountCents <= 0 || amountCents > invoiceBalanceCents(invoice)) {
       return showFormError(`Enter an amount greater than $0 and no more than ${moneyPrecise(invoiceBalance(invoice))}.`);
     }
@@ -5014,8 +5054,7 @@ document.getElementById('entry-form').addEventListener('submit', async (event) =
     appointment.history = Array.isArray(appointment.history) ? appointment.history : [];
     appointment.history.unshift({
       type: 'Postponed', date: dateKey(today), fromDate: appointment.date, fromTime: appointment.time,
-      reason: values.note.trim() ? `${values.reason} — ${values.note.trim()}` : values.reason,
-      patientNotification: 'Not sent (demo)'
+      reason: values.note.trim() ? `${values.reason} — ${values.note.trim()}` : values.reason
     });
     appointment.status = 'Postponed';
     activePage = 'appointments';
@@ -5033,8 +5072,7 @@ document.getElementById('entry-form').addEventListener('submit', async (event) =
     appointment.history = Array.isArray(appointment.history) ? appointment.history : [];
     appointment.history.unshift({
       type: 'Rescheduled', date: dateKey(today), fromDate: appointment.date, fromTime: appointment.time,
-      toDate: values.date, toTime: values.time, reason: values.reason,
-      patientNotification: 'Not sent (demo)'
+      toDate: values.date, toTime: values.time, reason: values.reason
     });
     appointment.date = values.date;
     appointment.time = values.time;
@@ -5068,8 +5106,7 @@ document.getElementById('entry-form').addEventListener('submit', async (event) =
         appointment.history = Array.isArray(appointment.history) ? appointment.history : [];
         appointment.history.unshift({
           type: 'Rescheduled', date: dateKey(today), fromDate: appointment.date, fromTime: appointment.time,
-          toDate: values.date, toTime: values.time, reason: values.scheduleReason,
-          patientNotification: 'Not sent (demo)'
+          toDate: values.date, toTime: values.time, reason: values.scheduleReason
         });
       }
       Object.assign(appointment, {
@@ -5123,11 +5160,11 @@ document.getElementById('entry-form').addEventListener('submit', async (event) =
           type: uploadedReceipts[index].mime,
           lastModified: file.lastModified,
           blob: file
-        })));
+        })), 'receipt');
         storedImagingFileIds = uploadedReceipts.map((r) => r.id);
       } catch (error) {
-        console.error('Unable to store receipt files in this browser.', error);
-        return showFormError('Could not save receipt attachments in browser storage.');
+        console.error('Unable to upload receipt files.', error);
+        return showFormError(error?.message || 'Could not upload receipt attachments to practice database.');
       } finally {
         submitBtn.disabled = false;
       }
@@ -5354,7 +5391,13 @@ document.getElementById('entry-form').addEventListener('submit', async (event) =
           ? 'delete-goal'
           : (modalMode === 'goal' || modalMode === 'edit-goal' || modalMode === 'goal-contribution' || modalMode === 'goal-withdrawal' || modalMode === 'edit-goal-entry' || modalMode === 'delete-goal-entry')
             ? 'goal'
-            : '';
+            : modalMode === 'staff'
+              ? 'team'
+              : ['invoice', 'edit-invoice', 'payment', 'reverse-payment', 'complete-treatment-plan', 'complete-appointment'].includes(modalMode)
+                ? 'billing'
+                : ['supply', 'edit-supply', 'supplier', 'edit-supplier', 'purchase', 'supplier-payment', 'receive-purchase'].includes(modalMode)
+                  ? 'inventory'
+                  : 'general';
   if (!saveData(syncScope)) {
     if (storedImagingFileIds.length) {
       const fileIds = new Set(storedImagingFileIds);
@@ -5366,7 +5409,7 @@ document.getElementById('entry-form').addEventListener('submit', async (event) =
         await deleteImagingFiles(storedImagingFileIds);
       } catch (error) {
         console.error('Unable to clean up uploaded files after the record failed to save.', error);
-        showFormError('The record could not be saved, and some uploaded files may remain in browser storage.');
+        showFormError('The record could not be saved.');
       }
     }
     return;
@@ -5376,10 +5419,8 @@ document.getElementById('entry-form').addEventListener('submit', async (event) =
   render();
   if (returnToInventoryModal) openModal('inventory-item', String(activeInventoryIndex));
   showToast(modalMode === 'reschedule-appointment' || modalMode === 'postpone-appointment'
-    ? 'Schedule updated. No patient message was sent (demo).'
-    : syncScope
-      ? 'Saved and synced with practice database.'
-      : 'Saved in this browser.');
+    ? 'Schedule updated and saved.'
+    : 'Saved and synced with practice database.');
 });
 
 function setSidebarOpen(open) {
@@ -5424,12 +5465,12 @@ const OPTIONAL_HEADERS = new Set([
   'CONTACT', 'PHONE', 'DATE OF BIRTH', 'LAST VISIT', 'PROVIDER', 'CATEGORY', 'PREFERRED SUPPLIER',
   'LAST UNIT COST', 'TERMS', 'PRODUCTS', 'ISSUED', 'DUE DATE', 'CHARGED', 'PAID', 'TOTAL CHARGED',
   'TOTAL PAID', 'NEXT DUE', 'BILL DATE', 'RECEIVED', 'BILL TOTAL', 'METHOD', 'METHOD / NOTE',
-  'REFERENCE', 'LOT / EXPIRY', 'NOTES', 'LOT', 'EXAMPLE ACCESS', 'SERVICE', 'NEXT VISIT',
+  'REFERENCE', 'LOT / EXPIRY', 'NOTES', 'LOT', 'ACCESS BOUNDARIES', 'SERVICE', 'NEXT VISIT',
   'ESTIMATE', 'SUPPLIER', 'EVENT', 'RECORD', 'FREQUENCY', 'BILLED', 'SUPPLIERS', 'GOALS',
   'CATEGORY / SOURCE', 'METHOD & RECEIPT', 'ENTRY TYPE'
 ]);
 const KEEP_HEADER = /STATUS|STAGE|OWED|ON HAND|AMOUNT|ACTION|CHART|BALANCE|COLLECTED|EXPENSES|NET SURPLUS|IMPACT/;
-const WRAP_HEADER = new Set(['NOTES', 'DETAILS', 'PROCEDURE', 'PATIENT & SERVICE', 'EXAMPLE ACCESS', 'METHOD / NOTE', 'RECORD', 'SERVICE', 'EXPENSE & PAYEE', 'NOTES & BREAKDOWN', 'DETAILS & OPERATOR']);
+const WRAP_HEADER = new Set(['NOTES', 'DETAILS', 'PROCEDURE', 'PATIENT & SERVICE', 'ACCESS BOUNDARIES', 'METHOD / NOTE', 'RECORD', 'SERVICE', 'EXPENSE & PAYEE', 'NOTES & BREAKDOWN', 'DETAILS & OPERATOR']);
 
 function primaryAction(buttons) {
   return buttons.find((button) => button.hasAttribute('data-appointment-status') || button.hasAttribute('data-plan-status') || button.hasAttribute('data-invoice') || button.hasAttribute('data-account-pay') || button.dataset.action === 'pay-purchase' || button.hasAttribute('data-accounting-expense-pay'))
@@ -5563,11 +5604,11 @@ function downloadCsv(filename, headers, rows) {
   window.setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
-data = loadData();
 profile = loadProfile();
 preferences = loadPreferences();
+data = loadData();
 render();
-void syncAccountingFromServer();
+void syncClinicFromServer();
 window.setInterval(() => {
   const currentDate = dateKey(new Date());
   if (currentDate !== dateKey(today)) {

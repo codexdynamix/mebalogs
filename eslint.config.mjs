@@ -15,6 +15,7 @@ export default tseslint.config(
       ".nitro/**",
       "node_modules/**",
       "src/routeTree.gen.ts",
+      "hostinger/public_html/clinic/**",
     ],
   },
   js.configs.recommended,
